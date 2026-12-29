@@ -1,0 +1,5 @@
+build/
+dist/
+*.dmg
+SHA256SUMS.txt
+.DS_Store
