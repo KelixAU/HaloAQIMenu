@@ -723,7 +723,7 @@ extension Band {
 }
 
 /// One reading the app logged itself: the provider's measurement time and the US AQI it sent.
-/// `afterGap` means this reading arrived after a stretch when nothing was collected (the Mac slept, or the app was closed).
+/// `afterGap` means at least one hourly reading is missing between this one and the one before it.
 struct TrendSample: Equatable {
     let t: Date
     let aqi: Int
@@ -773,21 +773,33 @@ enum TrendArrow: String {
 /// what this Mac saw, and only for the source on screen. One sample per check (about every 30 minutes), 7 days.
 struct TrendLog: Equatable {
     private(set) var series: [String: [TrendSample]] = [:]
-    /// When each source was last checked, whatever the provider returned. This is what tells a real collection gap
-    /// (the Mac asleep, the app closed) from a provider that simply updates hourly.
+    /// When each source was last checked, whatever the provider returned. Kept in the file and shown as the last
+    /// check time; the chart does not read it, because how often the app asked says nothing about the readings.
     private(set) var lastFetch: [String: Date] = [:]
 
     static let maxAge: TimeInterval = 7 * 24 * 3600
-    static let minGap: TimeInterval = 120          // a repeat within 2 minutes of the newest sample is ignored
+    static let minGap: TimeInterval = 120          // the same measurement time twice is one reading, not two
     static let maxCount = 2000                     // per source
     static let maxSeries = 24                      // keep the most recent sources if a lot of places pile up
-    static let gapLimit: TimeInterval = 45 * 60    // checks run every 30 minutes, so this means a missed cycle
+    /// Both providers report once an hour, so two logged readings further apart than this skipped at least one.
+    /// It is measured between the readings themselves, never between the checks that fetched them: the app can ask
+    /// every 30 minutes and still log an hour apart, and a spot it stopped asking about for an hour has no hole in
+    /// the readings it does hold.
+    static let gapLimit: TimeInterval = 90 * 60
 
     mutating func add(_ aqi: Int, at t: Date, key: String, now: Date = Date()) {
-        let previousFetch = lastFetch[key]
         lastFetch[key] = now
-        if let last = series[key]?.last, abs(last.t.timeIntervalSince(t)) < TrendLog.minGap { return }
-        let afterGap = previousFetch.map { now.timeIntervalSince($0) > TrendLog.gapLimit } ?? false
+        if let last = series[key]?.last, abs(last.t.timeIntervalSince(t)) < TrendLog.minGap {
+            // The provider restated the hour it already reported: its hourly figure firms up as the hour goes on.
+            // The newest value for that measurement time wins, so the chart's last point matches the menu bar.
+            if t >= last.t, last.aqi != aqi, var list = series[key] {
+                list[list.count - 1] = TrendSample(t: last.t, aqi: aqi, afterGap: last.afterGap)
+                series[key] = list
+            }
+            return
+        }
+        let previous = series[key]?.last
+        let afterGap = previous.map { t.timeIntervalSince($0.t) > TrendLog.gapLimit } ?? false
         append(TrendSample(t: t, aqi: aqi, afterGap: afterGap), key: key)
         prune(now: now)
     }

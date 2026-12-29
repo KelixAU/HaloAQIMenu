@@ -1,6 +1,6 @@
 # Halo AQI Menu
 
-A small macOS menu-bar app for air quality. It shows the US AQI in your menu bar and a ring, a trend arrow, a chart and the pollutant breakdown when you click it. It reads IQAir or the World Air Quality Index Project, whichever key you add.
+A small macOS menu-bar app for air quality. It shows the US AQI in your menu bar and a ring, a trend arrow, a chart and the pollutant breakdown when you click it. It reads IQAir or the World Air Quality Index Project, whichever key you add. It is free and open source under the MIT licence, and you are welcome to pass it on.
 
 ![The menu](docs/menu.png)
 
@@ -53,7 +53,7 @@ Because every build is ad-hoc signed, macOS asks for **Keychain access again aft
 
 ## Privacy
 
-No account, no analytics, no server of its own. The app calls only the provider you added, and keeps one small log of its own readings on your Mac at `~/Library/Application Support/HaloAQIMenu/history.json` for the chart. That file never leaves the Mac.
+No account, no analytics, no server of its own. The app talks to the provider (or providers) whose key you add, to GitHub to check for updates, and to Apple's geocoder when you type a city. It keeps one small log of its own readings on your Mac at `~/Library/Application Support/HaloAQIMenu/history.json` for the chart, and that file never leaves the Mac.
 
 ## Credit and terms
 
@@ -73,11 +73,8 @@ open build/HaloAQIMenu.app
 
 `bash make-dmg.sh` builds a universal app (Apple silicon and Intel) and packages it as a DMG, which is what the release workflow runs on a tag.
 
-## What's new in 1.3.1
+## Licence
 
-- Trend arrow beside the reading, and distance to the station.
-- Two configurable alert thresholds, with the alert card showing the level and the reading.
-- AQI labels in the ring and on every pollutant square.
-- Settings split into four short tabs: Provider, Location, AQI Alert, General.
-- In-app updates from this repository's releases.
-- See [CHANGELOG.md](CHANGELOG.md).
+MIT. See [LICENSE](LICENSE). Read it, change it, share it, and passing the DMG on to someone else is fine. The only
+conditions come from the data sources: WAQI's terms do not allow selling the data, using it in paid apps, or
+redistributing it as archived data.

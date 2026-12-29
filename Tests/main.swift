@@ -195,8 +195,10 @@ check(TrendKey.make(provider: .waqi, place: "  Example Town ", lat: nil, lon: ni
 
 var log = TrendLog()
 log.add(80, at: t1, key: waqiKey, now: t1)
-log.add(84, at: t1.addingTimeInterval(60), key: waqiKey, now: t1)          // within 2 min: ignored
-check(log.samples(waqiKey, in: .day, now: t1).count == 1, "repeat inside 2 minutes is ignored")
+log.add(84, at: t1.addingTimeInterval(60), key: waqiKey, now: t1)          // the same reading, restated
+check(log.samples(waqiKey, in: .day, now: t1).count == 1, "the same measurement time is one reading, not two")
+check(log.samples(waqiKey, in: .day, now: t1).first?.aqi == 84, "a restated reading takes the newer value")
+check(log.samples(waqiKey, in: .day, now: t1).first?.t == t1, "a restated reading keeps its measurement time")
 log.add(96, at: t1.addingTimeInterval(1800), key: waqiKey, now: t1.addingTimeInterval(1800))
 check(log.samples(waqiKey, in: .day, now: t1.addingTimeInterval(1800)).count == 2, "next check 30 min later is logged")
 check(log.samples(waqiKey, in: .week, now: t1.addingTimeInterval(1800)).count == 2, "both samples inside a week")
@@ -263,6 +265,42 @@ let sleptRound = TrendCoding.decode(TrendCoding.encode(slept))
 check(sleptRound.log.samples(hourlyKey, in: .day, now: t1.addingTimeInterval(6 * 3600)).last?.afterGap == true, "the gap flag survives JSON")
 check(sleptRound.log.lastFetch[hourlyKey] != nil, "the last check time survives JSON")
 check(sleptRound.log.lastFetch[hourlyKey] == t1.addingTimeInterval(6 * 3600), "the last check time is the latest one")
+
+// A gap is measured between the readings, never between the checks that fetched them. An hourly provider checked
+// every 30 minutes logs an hour apart however long the app has been asking, so asking says nothing about the line.
+var noted = TrendLog()
+noted.add(80, at: t1, key: hourlyKey, now: t1)
+noted.noteFetch(hourlyKey, at: t1.addingTimeInterval(1800))
+noted.noteFetch(hourlyKey, at: t1.addingTimeInterval(5400))
+noted.add(84, at: t1.addingTimeInterval(3600), key: hourlyKey, now: t1.addingTimeInterval(5400))
+check(noted.samples(hourlyKey, in: .day, now: t1.addingTimeInterval(5400)).last?.afterGap == false,
+      "a reading an hour after the last one is not a gap, however long since the app last asked")
+
+// The case he hit: the Mac never slept, but the app read another spot in between, so this one was not asked about
+// for an hour. Its readings are still consecutive hours, so nothing is missing and nothing is dotted.
+let spotA = "waqi|10.00,20.00"
+let spotB = "waqi|10.10,20.10"
+var spotSwitch = TrendLog()
+spotSwitch.add(89, at: t1, key: spotA, now: t1)
+spotSwitch.add(97, at: t1.addingTimeInterval(1800), key: spotB, now: t1.addingTimeInterval(1800))
+spotSwitch.add(74, at: t1.addingTimeInterval(3600), key: spotA, now: t1.addingTimeInterval(3600))
+check(spotSwitch.samples(spotA, in: .day, now: t1.addingTimeInterval(3600)).count == 2, "the spot that was away keeps its own readings")
+check(spotSwitch.samples(spotB, in: .day, now: t1.addingTimeInterval(3600)).count == 1, "the other spot keeps its own reading")
+check(spotSwitch.samples(spotA, in: .day, now: t1.addingTimeInterval(3600)).last?.afterGap == false,
+      "a spot read again an hour later, after another spot was read in between, is not a gap")
+
+// A station that really skipped an hour: two hours between readings, so the hour between them is missing.
+var missedHour = TrendLog()
+missedHour.add(97, at: t1, key: spotA, now: t1)
+missedHour.add(142, at: t1.addingTimeInterval(7200), key: spotA, now: t1.addingTimeInterval(7200))
+check(missedHour.samples(spotA, in: .day, now: t1.addingTimeInterval(7200)).last?.afterGap == true,
+      "two hours between readings means the hour between them is missing")
+check(missedHour.samples(spotA, in: .day, now: t1.addingTimeInterval(7200)).first?.afterGap == false,
+      "the first reading of a series is never a gap")
+
+// A flag written by an older build is not trusted for drawing, and must not stop the reading loading either.
+let oldFlagFile = Data("{\"v\":3,\"series\":{\"waqi|10.00,20.00\":[[\(Int(t1.timeIntervalSince1970)),89,0],[\(Int(t1.addingTimeInterval(3600).timeIntervalSince1970)),74,1]]}}".utf8)
+check(TrendCoding.decode(oldFlagFile).log.samples(hourlyKey, in: .day, now: t1.addingTimeInterval(3600)).count == 2, "rows with an old gap flag still load")
 
 let twoElement = Data("{\"v\":2,\"series\":{\"waqi|10.00,20.00\":[[\(Int(t1.timeIntervalSince1970)),80],[\(Int(t1.addingTimeInterval(3600).timeIntervalSince1970)),84]]}}".utf8)
 let oldRows = TrendCoding.decode(twoElement)

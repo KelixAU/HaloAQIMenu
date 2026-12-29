@@ -16,6 +16,7 @@ mkdir -p dist
 cp -R build/HaloAQIMenu.app dist/HaloAQIMenu.app
 ln -s /Applications dist/Applications
 cp OPEN-ME-FIRST.txt dist/
+cp LICENSE dist/
 
 # Verify the bundle really is both architectures before it is packaged.
 lipo -archs "dist/HaloAQIMenu.app/Contents/MacOS/HaloAQIMenu"

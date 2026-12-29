@@ -388,22 +388,14 @@ final class SparkView: NSView {
             return pad + CGFloat(f) * (plotH - pad * 2)
         }
 
-        // Where a join is dotted. Two separate reasons, both real: nothing was collected before this reading
-        // (the Mac slept or the app was closed), or the provider skipped at least an hour against its own usual cadence.
-        var gaps: [TimeInterval] = []
-        if samples.count > 2 {
-            var i = 1
-            while i < samples.count { gaps.append(samples[i].t.timeIntervalSince(samples[i - 1].t)); i += 1 }
-            gaps.sort()
-        }
-        let typical = gaps.isEmpty ? nil : gaps[gaps.count / 2]
-        let cadenceLimit = typical.map { max(90 * 60, 1.9 * $0) }
+        // Where a join is dotted: at least one reading is missing between the two points. Both providers report
+        // hourly, so a join spanning more than an hour and a half skipped a reading, whether the Mac was asleep or
+        // the station missed the hour. The readings either side are joined with dots rather than filled in, so
+        // nothing is drawn that was not measured.
         var dottedBefore = [Bool](repeating: false, count: samples.count)
         var k = 1
         while k < samples.count {
-            let gap = samples[k].t.timeIntervalSince(samples[k - 1].t)
-            let skipped = cadenceLimit.map { gap > $0 } ?? false
-            dottedBefore[k] = samples[k].afterGap || skipped
+            dottedBefore[k] = samples[k].t.timeIntervalSince(samples[k - 1].t) > TrendLog.gapLimit
             k += 1
         }
 
@@ -2610,6 +2602,43 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         tabView = NSTabView(frame: NSRect(x: 0, y: 0, width: width + 32, height: 320))
         tabView.tabViewType = .topTabsBezelBorder
 
+        // MARK: General
+        let general = pane("General")
+        general.add(header("Menu bar"), height: 17, width: 300, gapAfter: 6)
+        stylePopup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: width, height: 26))
+        for st in DisplayStyle.allCases { stylePopup.addItem(withTitle: st.label) }
+        stylePopup.target = self
+        stylePopup.action = #selector(stylePicked)
+        general.add(stylePopup, height: 26)
+        general.addNote("Follows this Mac's Light or Dark appearance. A reading 4 hours old is never coloured.",
+                        tip: "The menu, the ring and the chart all follow the system appearance.")
+
+        general.add(header("Trend"), height: 17, width: 300, gapAfter: 6)
+        trendPopup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: width, height: 26))
+        for r in TrendRange.allCases { trendPopup.addItem(withTitle: r.label) }
+        trendPopup.target = self
+        trendPopup.action = #selector(trendPicked)
+        general.add(trendPopup, height: 26)
+        general.addNote("The app logs its own history: one reading per check, kept 7 days, per provider and place.",
+                        tip: "Neither provider sends history. Each provider, and each place or station, keeps a separate log, so the chart only ever shows the source on screen and never mixes WAQI with IQAir. Both are checked in the background when they have a key, about 96 calls a day at most across the two, well inside IQAir's 500 a day. Nothing is collected while the Mac sleeps, a new install starts empty, and the 7-day view fills in over a week.")
+
+        general.add(header("Startup"), height: 17, width: 300, gapAfter: 6)
+        loginCheck = NSButton(checkboxWithTitle: "Open Halo AQI Menu when I log in", target: self, action: #selector(loginToggled(_:)))
+        general.add(loginCheck, height: 18, width: 390, gapAfter: 6)
+        loginStatus = general.addNote("")
+
+        general.add(header("Credit and terms"), height: 17, width: 300, gapAfter: 6)
+        general.addNote("IQAir data comes from IQAir (iqair.com). WAQI data comes from the World Air Quality Index Project (waqi.info) and the agencies named under each reading; WAQI requires that credit, and does not allow selling the data, using it in paid apps, or redistributing it as archived data. Both providers' AQI is shown on the US scale, in this Mac's time zone.",
+                        tip: "The app keeps one small private log of its own readings on this Mac for the chart, and sends it nowhere.")
+
+        // The version lives here rather than in the menu, which keeps the menu for readings and actions.
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        general.addNote("Halo AQI Menu version \(version) (build \(build))")
+        updateCheck = NSButton(title: "Check for updates now", target: self, action: #selector(checkUpdatesNow))
+        general.add(updateCheck, height: 24, width: 220, gapAfter: 6)
+        updateStatus = general.addNote("")
+
         // MARK: Provider
         let provider = pane("Provider")
         provider.add(header("Data provider"), height: 17, width: 300, gapAfter: 6)
@@ -2686,43 +2715,6 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         alerts.add(SettingsControlRow(leading: lowCheck, field: lowField, stepper: lowStepper), height: 24, gapAfter: 10)
         alerts.addNote("A banner when the air goes over the first number, and, if ticked, when it falls under the second.",
                        tip: "It appears top right on the screen you are using, stays about 12 seconds, closes with its cross, and opens the menu when clicked. It stays quiet while the reading stays on the same side, and never repeats within 15 minutes. The menu row switches both alerts off and on.")
-
-        // MARK: General
-        let general = pane("General")
-        general.add(header("Menu bar"), height: 17, width: 300, gapAfter: 6)
-        stylePopup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: width, height: 26))
-        for st in DisplayStyle.allCases { stylePopup.addItem(withTitle: st.label) }
-        stylePopup.target = self
-        stylePopup.action = #selector(stylePicked)
-        general.add(stylePopup, height: 26)
-        general.addNote("Follows this Mac's Light or Dark appearance. A reading 4 hours old is never coloured.",
-                        tip: "The menu, the ring and the chart all follow the system appearance.")
-
-        general.add(header("Trend"), height: 17, width: 300, gapAfter: 6)
-        trendPopup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: width, height: 26))
-        for r in TrendRange.allCases { trendPopup.addItem(withTitle: r.label) }
-        trendPopup.target = self
-        trendPopup.action = #selector(trendPicked)
-        general.add(trendPopup, height: 26)
-        general.addNote("The app logs its own history: one reading per check, kept 7 days, per provider and place.",
-                        tip: "Neither provider sends history. Each provider, and each place or station, keeps a separate log, so the chart only ever shows the source on screen and never mixes WAQI with IQAir. Both are checked in the background when they have a key, about 96 calls a day at most across the two, well inside IQAir's 500 a day. Nothing is collected while the Mac sleeps, a new install starts empty, and the 7-day view fills in over a week.")
-
-        general.add(header("Startup"), height: 17, width: 300, gapAfter: 6)
-        loginCheck = NSButton(checkboxWithTitle: "Open Halo AQI Menu when I log in", target: self, action: #selector(loginToggled(_:)))
-        general.add(loginCheck, height: 18, width: 390, gapAfter: 6)
-        loginStatus = general.addNote("")
-
-        general.add(header("Credit and terms"), height: 17, width: 300, gapAfter: 6)
-        general.addNote("IQAir data comes from IQAir (iqair.com). WAQI data comes from the World Air Quality Index Project (waqi.info) and the agencies named under each reading; WAQI requires that credit, and does not allow selling the data, using it in paid apps, or redistributing it as archived data. Both providers' AQI is shown on the US scale, in this Mac's time zone.",
-                        tip: "The app keeps one small private log of its own readings on this Mac for the chart, and sends it nowhere.")
-
-        // The version lives here rather than in the menu, which keeps the menu for readings and actions.
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
-        general.addNote("Halo AQI Menu version \(version) (build \(build))")
-        updateCheck = NSButton(title: "Check for updates now", target: self, action: #selector(checkUpdatesNow))
-        general.add(updateCheck, height: 24, width: 220, gapAfter: 6)
-        updateStatus = general.addNote("")
 
         let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width + 32, height: 320),
                            styleMask: [.titled, .closable], backing: .buffered, defer: false)

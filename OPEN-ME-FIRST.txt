@@ -17,4 +17,5 @@ Then paste an IQAir API key or a WAQI token when it asks. Both are free: the REA
 links. Allow location if you want it to follow where you are, or type a city instead.
 
 No account, no analytics, no server. Your key is kept in your own Keychain, and the app
-talks only to the provider you chose.
+talks only to the provider you chose and to GitHub to check for updates. It is open source
+under the MIT licence: LICENSE is in this folder.
