@@ -1,12 +1,12 @@
 #!/bin/sh
-# Publishes this folder to github.com/KelixAU/HaloAQIMenu and tags v1.3.3, which makes GitHub build the DMG and
+# Publishes this folder to github.com/KelixAU/HaloAQIMenu and tags v1.3.4, which makes GitHub build the DMG and
 # publish the release. Works the first time and every time after: if the repository is already there, this version
 # is added on top of the published history, so the releases stay in one piece. Safe to run twice.
 set -e
 cd "$(dirname "$0")"
 REPO="KelixAU/HaloAQIMenu"
-TAG="v1.3.3"
-VERSION="1.3.3"
+TAG="v1.3.4"
+VERSION="1.3.4"
 DESC="A macOS menu-bar AQI app: a ring, a trend arrow, a 24-hour chart and air quality alerts. Reads IQAir or WAQI."
 
 need() { command -v "$1" >/dev/null 2>&1 || { echo "Missing $1. $2"; exit 1; }; }
@@ -49,7 +49,7 @@ git add -A
 if git diff --cached --quiet; then
   echo "Nothing new to commit."
 else
-  git -c user.name="$LOGIN" -c user.email="$LOGIN@users.noreply.github.com" commit -qm "Halo AQI Menu $VERSION"
+  git -c user.name="$LOGIN" -c user.email="$LOGIN@users.noreply.github.com" commit -qm "Halo AQI $VERSION"
 fi
 
 if [ "$EXISTING" = "1" ]; then
@@ -62,7 +62,7 @@ fi
 if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
   echo "Tag $TAG already exists locally."
 else
-  git tag -a "$TAG" -m "Halo AQI Menu $VERSION"
+  git tag -a "$TAG" -m "Halo AQI $VERSION"
 fi
 git push origin "$TAG"
 

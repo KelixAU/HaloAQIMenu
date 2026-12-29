@@ -3,7 +3,7 @@ import CoreLocation
 import Security
 import ServiceManagement
 
-// Halo AQI Menu: shows the US AQI from IQAir (AirVisual API) or WAQI (World Air Quality Index Project) in the menu bar.
+// Halo AQI: shows the US AQI from IQAir (AirVisual API) or WAQI (World Air Quality Index Project) in the menu bar.
 // You choose the provider, the location (this Mac or a typed place) and the menu bar style in Settings.
 // Parsing and formatting live in Logic.swift, which has unit checks in Tests/main.swift.
 
@@ -175,8 +175,8 @@ final class RingView: NSView {
 
     // Gauge scale: the ring is full at 300 US AQI (hazardous starts at 301, where the full ring turns maroon).
     private static let scale = 300.0
-    private static let startAngle = 248.0     // bottom-left, next to the gap
-    private static let sweep = 316.0          // clockwise over the top to the bottom-right
+    private static let startAngle = 233.0     // bottom-left edge of the gap
+    private static let sweep = 286.0          // clockwise over the top to the bottom-right edge
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -186,7 +186,7 @@ final class RingView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let side = min(bounds.width, bounds.height)
         guard side > 12 else { return }
-        let width: CGFloat = 4.2
+        let width: CGFloat = 6.0
         let radius = (side - width) / 2
         let centre = NSPoint(x: bounds.midX, y: bounds.midY)
         let dark = Band.isDark(effectiveAppearance)
@@ -208,6 +208,19 @@ final class RingView: NSView {
 
         let start = RingView.startAngle
         let end = start - RingView.sweep
+
+        // A soft glow inside the ring, the way the app icon has one, so the ring reads as lit rather than drawn.
+        // It is the band colour, hugging the ring's inner edge: clear in the middle, where the number sits, and
+        // rising to its full strength at the ring. It stays inside the ring, so nothing is clipped by the view and
+        // nothing crosses the track. The alpha is lower on a light menu, where the same glow reads as a stain.
+        let glowEdge = band.color(dark: dark).withAlphaComponent(dark ? 0.22 : 0.11)
+        let glowClear = band.color(dark: dark).withAlphaComponent(0.0)
+        let inner = radius - width / 2
+        if inner > 6,
+           let glow = NSGradient(colorsAndLocations: (glowClear, 0.0), (glowClear, 0.45), (glowEdge, 1.0)) {
+            let box = NSRect(x: centre.x - inner, y: centre.y - inner, width: inner * 2, height: inner * 2)
+            glow.draw(in: NSBezierPath(ovalIn: box), relativeCenterPosition: .zero)
+        }
 
         // The unfilled track, so a low reading still looks like a gauge.
         NSColor.labelColor.withAlphaComponent(dark ? 0.17 : 0.12).setStroke()
@@ -234,7 +247,7 @@ final class RingView: NSView {
         let size = text.size(withAttributes: attrs)
         let cap = "AQI" as NSString
         let capSize = cap.size(withAttributes: capAttrs)
-        let gap: CGFloat = 1
+        let gap: CGFloat = 3.5          // breathing room between the reading and its scale
         let top = centre.y + (size.height + gap + capSize.height) / 2
         text.draw(at: NSPoint(x: (centre.x - size.width / 2).rounded(), y: (top - size.height).rounded()),
                   withAttributes: attrs)
@@ -1060,6 +1073,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return event
         }
         if KeyStore.get(provider) == nil { openSettings() }
+        repairLoginItemIfMoved()
+        renameBundleIfNeeded()
+    }
+
+    /// macOS owns the login item registration, and it is tied to where the app lives. An update that renames or
+    /// moves the app would quietly drop it, so if he had it on and the app has moved since, ask for it again once.
+    func repairLoginItemIfMoved() {
+        guard #available(macOS 13.0, *) else { return }
+        let here = Bundle.main.bundlePath
+        let st = SMAppService.mainApp.status
+        if st == .enabled || st == .requiresApproval {
+            // Note what macOS has agreed to, so a rename or a move can be put back later.
+            UserDefaults.standard.set(true, forKey: "loginWanted")
+            UserDefaults.standard.set(here, forKey: "loginPath")
+            return
+        }
+        let wanted = UserDefaults.standard.bool(forKey: "loginWanted")
+        let recorded = UserDefaults.standard.string(forKey: "loginPath") ?? ""
+        let lost = (st == .notRegistered || st == .notFound)
+        guard wanted, !recorded.isEmpty, recorded != here, lost else { return }
+        try? SMAppService.mainApp.register()
+        let after = SMAppService.mainApp.status
+        if after == .enabled || after == .requiresApproval {
+            UserDefaults.standard.set(here, forKey: "loginPath")
+        }
+    }
+
+    /// Until 1.3.4 the app was HaloAQIMenu.app. An update installs into the folder the old app was running from, so
+    /// a copy updated in place keeps the old name on disk even though it now calls itself Halo AQI. One quiet move
+    /// fixes the name in Finder, then it reopens. It is tried once; if the move cannot be made the app simply stays
+    /// where it is and nothing else changes.
+    private func renameBundleIfNeeded() {
+        let target = Bundle.main.bundlePath
+        guard (target as NSString).lastPathComponent == "HaloAQIMenu.app" else { return }
+        guard !UserDefaults.standard.bool(forKey: "bundleRenameTried") else { return }
+        let folder = (target as NSString).deletingLastPathComponent
+        let wanted = (folder as NSString).appendingPathComponent("Halo AQI.app")
+        guard !FileManager.default.fileExists(atPath: wanted),
+              FileManager.default.isWritableFile(atPath: folder) else { return }
+        let script = updateCacheDir().appendingPathComponent("rename.sh")
+        let text = """
+        #!/bin/sh
+        sleep 2
+        if mv "\(target)" "\(wanted)"; then
+          xattr -dr com.apple.quarantine "\(wanted)" 2>/dev/null
+          open "\(wanted)"
+        else
+          open "\(target)"
+        fi
+        """
+        guard (try? text.write(to: script, atomically: true, encoding: .utf8)) != nil else { return }
+        UserDefaults.standard.set(true, forKey: "bundleRenameTried")
+        _ = runTool("/bin/chmod", ["755", script.path])
+        _ = runTool("/bin/sh", [script.path], wait: false)
+        NSApp.terminate(nil)
     }
 
     // An accessory app has no main menu, so Cmd+V would not paste into the key field. This adds a minimal Edit menu.
@@ -1073,12 +1141,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         main.addItem(appItem)
         let appMenu = NSMenu()
         appItem.submenu = appMenu
-        appMenu.addItem(withTitle: "About Halo AQI Menu",
+        appMenu.addItem(withTitle: "About Halo AQI",
                         action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Hide Halo AQI Menu", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "Hide Halo AQI", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit Halo AQI Menu", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "Quit Halo AQI", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
         let fileItem = NSMenuItem()
         main.addItem(fileItem)
@@ -1590,7 +1658,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hiddenShortcut(menu, "Refresh now", #selector(refreshNow), "r", target: self)
         hiddenShortcut(menu, "Settings…", #selector(openSettings), ",", target: self)
         hiddenShortcut(menu, "Close", #selector(closeWindowOrMenu), "w", target: self)
-        hiddenShortcut(menu, "Quit Halo AQI Menu", #selector(NSApplication.terminate(_:)), "q", target: NSApp)
+        hiddenShortcut(menu, "Quit Halo AQI", #selector(NSApplication.terminate(_:)), "q", target: NSApp)
     }
 
     private static func isWAQIPage(_ s: String) -> Bool {
@@ -1710,7 +1778,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func reportUpdateCheck(error: Error?) {
         let alert = NSAlert()
         if let u = availableUpdate {
-            alert.messageText = "Halo AQI Menu \(u.version) is available"
+            alert.messageText = "Halo AQI \(u.version) is available"
             alert.informativeText = u.notes.isEmpty ? "You are on \(currentVersion)." : u.notes
             alert.addButton(withTitle: "Download and install")
             alert.addButton(withTitle: "Later")
@@ -1719,7 +1787,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         alert.messageText = error == nil ? "You're up to date" : "Couldn't check for updates"
         alert.informativeText = error == nil
-            ? "Halo AQI Menu \(currentVersion) is the latest version."
+            ? "Halo AQI \(currentVersion) is the latest version."
             : (error?.localizedDescription ?? "GitHub did not answer with a release.")
         alert.addButton(withTitle: "OK")
         alert.runModal()
@@ -1795,15 +1863,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         _ = runTool("/usr/bin/hdiutil", ["detach", mount.path, "-quiet"])
         guard copied else { openReleasePage(release); return }
 
+        // The app is called "Halo AQI" now, so the new copy goes in under that name, and a copy still sitting in the
+        // same folder under the old name is removed once the new one is in place. The copy is staged beside the
+        // target first, so a failed copy leaves the app he has exactly where it was.
         let target = Bundle.main.bundlePath
+        let folder = (target as NSString).deletingLastPathComponent
+        let wanted = (folder as NSString).appendingPathComponent("Halo AQI.app")
+        let former = (folder as NSString).appendingPathComponent("HaloAQIMenu.app")
         let script = updateCacheDir().appendingPathComponent("install.sh")
         let text = """
         #!/bin/sh
         sleep 2
-        if rm -rf "\(target)" && cp -R "\(staged.path)" "\(target)"; then
-          xattr -dr com.apple.quarantine "\(target)" 2>/dev/null
-          open "\(target)"
+        staging="\(wanted).new"
+        rm -rf "$staging"
+        if cp -R "\(staged.path)" "$staging"; then
+          rm -rf "\(wanted)"
+          mv "$staging" "\(wanted)"
+          xattr -dr com.apple.quarantine "\(wanted)" 2>/dev/null
+          if [ "\(former)" != "\(wanted)" ]; then rm -rf "\(former)"; fi
+          open "\(wanted)"
         else
+          rm -rf "$staging"
           open "\(dmg.path)"
         fi
         """
@@ -2444,11 +2524,27 @@ final class SettingsPane: NSView {
         }
     }
 
+    /// The height a note needs, measured the way the label actually draws it. A plain boundingRect measures the
+    /// string edge to edge, but the cell draws it a point or two inside its frame, so a note that just fitted went
+    /// one line short and lost its ending. The width is narrowed for that inset, the cell's own measurement is taken
+    /// as well, and the taller of the two wins, with room for the last line. Notes can only get taller, never cut.
     static func noteHeight(_ text: String, width: CGFloat) -> CGFloat {
-        let box = (text as NSString).boundingRect(with: NSSize(width: width, height: 400),
+        let font = NSFont.systemFont(ofSize: 11)
+        let box = (text as NSString).boundingRect(with: NSSize(width: max(40, width - 4), height: 4000),
                                                   options: [.usesLineFragmentOrigin, .usesFontLeading],
-                                                  attributes: [.font: NSFont.systemFont(ofSize: 11)])
-        return max(14, ceil(box.height) + 1)
+                                                  attributes: [.font: font])
+        let cell = NSTextFieldCell(textCell: text)
+        cell.isEditable = false
+        cell.isBezeled = false
+        cell.isBordered = false
+        cell.drawsBackground = false
+        cell.wraps = true
+        cell.usesSingleLineMode = false
+        cell.lineBreakMode = .byWordWrapping
+        cell.font = font
+        let drawn = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 4000)).height
+        // Clamped so a cell that ever refused to wrap could not make the page thousands of points tall.
+        return min(240, max(14, ceil(max(box.height, drawn)) + 2))
     }
 }
 
@@ -2563,6 +2659,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         if window == nil { build() }
         manualChosen = owner.mode == .manual
         sync()
+        // A status line is often longer than the empty note it was built with, so the page is measured again after
+        // the words are in, and the window follows it. Nothing can end up below the bottom of the box.
+        resize()
         if let tab = tab, let i = panes.firstIndex(where: { $0.item.label == tab }) {
             tabView.selectTabViewItem(at: i)
         }
@@ -2623,7 +2722,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                         tip: "Neither provider sends history. Each provider, and each place or station, keeps a separate log, so the chart only ever shows the source on screen and never mixes WAQI with IQAir. Both are checked in the background when they have a key, about 96 calls a day at most across the two, well inside IQAir's 500 a day. Nothing is collected while the Mac sleeps, a new install starts empty, and the 7-day view fills in over a week.")
 
         general.add(header("Startup"), height: 17, width: 300, gapAfter: 6)
-        loginCheck = NSButton(checkboxWithTitle: "Open Halo AQI Menu when I log in", target: self, action: #selector(loginToggled(_:)))
+        loginCheck = NSButton(checkboxWithTitle: "Open Halo AQI when I log in", target: self, action: #selector(loginToggled(_:)))
         general.add(loginCheck, height: 18, width: 390, gapAfter: 6)
         loginStatus = general.addNote("")
 
@@ -2634,7 +2733,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         // The version lives here rather than in the menu, which keeps the menu for readings and actions.
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
-        general.addNote("Halo AQI Menu version \(version) (build \(build))")
+        general.addNote("Halo AQI version \(version) (build \(build))")
         updateCheck = NSButton(title: "Check for updates now", target: self, action: #selector(checkUpdatesNow))
         general.add(updateCheck, height: 24, width: 220, gapAfter: 6)
         updateStatus = general.addNote("")
@@ -2718,7 +2817,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
 
         let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width + 32, height: 320),
                            styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        win.title = "Halo AQI Menu Settings"
+        win.title = "Halo AQI Settings"
         win.isReleasedWhenClosed = false
         win.delegate = self
         win.contentView = tabView
@@ -2888,14 +2987,37 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
 
     // MARK: open at login (macOS 13 or newer)
 
+    /// Whether he wants the app to open at login, and where it lived when macOS last agreed. macOS owns the
+    /// registration itself; these are only here to put it back after the app is renamed or moved, which is what an
+    /// update from an older, differently named build does.
+    private var loginWanted: Bool {
+        get { UserDefaults.standard.bool(forKey: "loginWanted") }
+        set { UserDefaults.standard.set(newValue, forKey: "loginWanted") }
+    }
+
+    private var loginPath: String {
+        get { UserDefaults.standard.string(forKey: "loginPath") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "loginPath") }
+    }
+
     private func syncLogin() {
         if #available(macOS 13.0, *) {
-            let st = SMAppService.mainApp.status
+            var st = SMAppService.mainApp.status
+            let here = Bundle.main.bundlePath
+            if st == .enabled || st == .requiresApproval {
+                loginWanted = true
+                loginPath = here
+            } else if loginWanted && loginPath != here && (st == .notRegistered || st == .notFound) {
+                // He had it on and the app has moved or been renamed since. Ask macOS for it again, once.
+                try? SMAppService.mainApp.register()
+                st = SMAppService.mainApp.status
+                if st == .enabled || st == .requiresApproval { loginPath = here }
+            }
             loginCheck.isEnabled = true
             loginCheck.state = (st == .enabled || st == .requiresApproval) ? .on : .off
             switch st {
             case .requiresApproval:
-                setLoginStatus("macOS needs your OK: System Settings > General > Login Items, then allow Halo AQI Menu.")
+                setLoginStatus("macOS needs your OK: System Settings > General > Login Items, then allow Halo AQI.")
             case .notFound:
                 setLoginStatus("macOS can't find the app. Move it to Applications, open it from there, and try again.")
             default:
@@ -2916,8 +3038,14 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     @objc private func loginToggled(_ sender: NSButton) {
         if #available(macOS 13.0, *) {
             do {
-                if sender.state == .on { try SMAppService.mainApp.register() }
-                else { try SMAppService.mainApp.unregister() }
+                if sender.state == .on {
+                    try SMAppService.mainApp.register()
+                    loginWanted = true
+                    loginPath = Bundle.main.bundlePath
+                } else {
+                    try SMAppService.mainApp.unregister()
+                    loginWanted = false
+                }
             } catch {
                 syncLogin()
                 setLoginStatus("Couldn't change it: \(error.localizedDescription)")

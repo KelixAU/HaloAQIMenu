@@ -1,8 +1,8 @@
 #!/bin/sh
-# Builds build/HaloAQIMenu.app with the Swift compiler from Xcode or the Command Line Tools. No Xcode project needed.
+# Builds "build/Halo AQI.app" with the Swift compiler from Xcode or the Command Line Tools. No Xcode project needed.
 set -e
 cd "$(dirname "$0")"
-APP=build/HaloAQIMenu.app
+APP="build/Halo AQI.app"
 rm -rf build
 mkdir -p "$APP/Contents/MacOS"
 ARCH="$(uname -m)"

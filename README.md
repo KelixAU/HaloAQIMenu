@@ -1,4 +1,4 @@
-# Halo AQI Menu
+# Halo AQI
 
 A small macOS menu-bar app for air quality. It shows the US AQI in your menu bar and a ring, a trend arrow, a chart and the pollutant breakdown when you click it. It reads IQAir or the World Air Quality Index Project, whichever key you add. It is free and open source under the MIT licence, and you are welcome to pass it on.
 
@@ -9,7 +9,7 @@ A small macOS menu-bar app for air quality. It shows the US AQI in your menu bar
 ## Install
 
 1. Open [Releases](../../releases/latest) and download the `.dmg`.
-2. Open the DMG and drag **HaloAQIMenu** into **Applications**.
+2. Open the DMG and drag **Halo AQI** into **Applications**.
 3. Open it from Applications. It lives in the menu bar, top right.
 
 The first launch is blocked by macOS because the app is not notarised by Apple. That is expected for a free build from GitHub. Open **System Settings → Privacy & Security**, scroll down, click **Open Anyway**, then **Open** in the prompt. The full note is in `OPEN-ME-FIRST.txt` inside the DMG.
@@ -49,7 +49,7 @@ A banner appears in the top right when a new reading crosses either one. It stay
 
 The app checks this repository's releases shortly after launch and once a day. When a newer version exists, the menu shows **Update to x.y.z…**: one click downloads the DMG, replaces the app and relaunches it. Nothing is downloaded except from GitHub.
 
-Because every build is ad-hoc signed, macOS asks for **Keychain access again after an update**, exactly as it does after a rebuild: the app is identified by a hash of that exact build, and the key you saved belongs to the build that saved it. The next time it needs the key, macOS asks once whether HaloAQIMenu may use it; **Always Allow** covers that version. It may also ask for location permission again, since the app is not notarised.
+Because every build is ad-hoc signed, macOS asks for **Keychain access again after an update**, exactly as it does after a rebuild: the app is identified by a hash of that exact build, and the key you saved belongs to the build that saved it. The next time it needs the key, macOS asks once whether Halo AQI may use it; **Always Allow** covers that version. It may also ask for location permission again, since the app is not notarised.
 
 ## Privacy
 
@@ -67,8 +67,8 @@ No Xcode project, just Swift and the command line tools.
 
 ```sh
 bash check.sh      # the logic tests, no AppKit needed
-bash build.sh      # builds build/HaloAQIMenu.app for this Mac
-open build/HaloAQIMenu.app
+bash build.sh      # builds "build/Halo AQI.app" for this Mac
+open "build/Halo AQI.app"
 ```
 
 `bash make-dmg.sh` builds a universal app (Apple silicon and Intel) and packages it as a DMG, which is what the release workflow runs on a tag.

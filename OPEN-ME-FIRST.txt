@@ -1,6 +1,6 @@
-Halo AQI Menu
+Halo AQI
 
-1. Drag HaloAQIMenu.app onto the Applications folder in this window.
+1. Drag "Halo AQI.app" onto the Applications folder in this window.
 2. Open it from Applications (it lives in the menu bar, top right).
 
 The first time, macOS says it cannot check the app for malicious software, because the app
@@ -11,7 +11,7 @@ is not notarised by Apple. That is expected for a free build from GitHub. To ope
 
 Or, in Terminal:
 
-   xattr -dr com.apple.quarantine "/Applications/HaloAQIMenu.app"
+   xattr -dr com.apple.quarantine "/Applications/Halo AQI.app"
 
 Then paste an IQAir API key or a WAQI token when it asks. Both are free: the README has the
 links. Allow location if you want it to follow where you are, or type a city instead.

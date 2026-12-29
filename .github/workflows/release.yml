@@ -31,7 +31,7 @@ jobs:
         run: bash make-dmg.sh
 
       - name: Checksums
-        run: shasum -a 256 HaloAQIMenu-*.dmg > SHA256SUMS.txt && cat SHA256SUMS.txt
+        run: shasum -a 256 Halo*.dmg > SHA256SUMS.txt && cat SHA256SUMS.txt
 
       - name: Keep the DMG (manual runs)
         if: github.ref_type != 'tag'
@@ -39,7 +39,7 @@ jobs:
         with:
           name: dmg
           path: |
-            HaloAQIMenu-*.dmg
+            Halo*.dmg
             SHA256SUMS.txt
 
       - name: Publish the release
@@ -47,7 +47,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" HaloAQIMenu-*.dmg SHA256SUMS.txt \
-            --title "Halo AQI Menu ${GITHUB_REF_NAME#v}" \
+          gh release create "$GITHUB_REF_NAME" Halo*.dmg SHA256SUMS.txt \
+            --title "Halo AQI ${GITHUB_REF_NAME#v}" \
             --notes-file RELEASE-NOTES.md \
             --verify-tag
