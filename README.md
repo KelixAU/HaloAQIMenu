@@ -29,9 +29,8 @@ Add it in **Settings → Provider**. It is stored in your own Keychain, never in
 
 ## What it shows
 
-- **The ring** carries the reading, labelled AQI, filled to scale in the colour of the band the air is in now, with a trend arrow on its shoulder: north-east when the air is getting worse, south-east when it is getting better, flat when it has not really moved.
+- **The ring** carries the reading, labelled AQI, filled to scale in the colour of the band the air is in now, with a soft glow in the same colour, and a trend arrow on its shoulder: north-east when the air is getting worse, south-east when it is getting better, flat when it has not really moved.
 - **The band** as coloured words ("Moderate", "Unhealthy for sensitive groups") and the distance to the station the reading came from.
-- **One plain line** saying what the band means for you.
 - **A 24-hour or 7-day chart** of the readings this Mac collected. Neither provider sends history, so the app keeps its own log, one reading per check, and draws real gaps as gaps.
 - **Pollutant squares** for every pollutant the provider sends, each with its AQI score.
 - **Source, station, measurement time** and the data credit, with the source row opening the provider's site.

@@ -213,11 +213,11 @@ final class RingView: NSView {
         // It is the band colour, hugging the ring's inner edge: clear in the middle, where the number sits, and
         // rising to its full strength at the ring. It stays inside the ring, so nothing is clipped by the view and
         // nothing crosses the track. The alpha is lower on a light menu, where the same glow reads as a stain.
-        let glowEdge = band.color(dark: dark).withAlphaComponent(dark ? 0.22 : 0.11)
+        let glowEdge = band.color(dark: dark).withAlphaComponent(dark ? 0.34 : 0.17)
         let glowClear = band.color(dark: dark).withAlphaComponent(0.0)
         let inner = radius - width / 2
         if inner > 6,
-           let glow = NSGradient(colorsAndLocations: (glowClear, 0.0), (glowClear, 0.45), (glowEdge, 1.0)) {
+           let glow = NSGradient(colorsAndLocations: (glowClear, 0.0), (glowClear, 0.40), (glowEdge, 1.0)) {
             let box = NSRect(x: centre.x - inner, y: centre.y - inner, width: inner * 2, height: inner * 2)
             glow.draw(in: NSBezierPath(ovalIn: box), relativeCenterPosition: .zero)
         }
@@ -233,8 +233,8 @@ final class RingView: NSView {
             arc(from: start, to: start - RingView.sweep * (value / RingView.scale)).stroke()
         }
 
-        // The number with the scale under it, as one block centred in the ring, so a reading never needs
-        // explaining: it is an AQI, not a concentration.
+        // The reading sits on the ring's centre and the scale hangs under it toward the gap, so the number looks
+        // centred rather than the pair. A reading never needs explaining: it is an AQI, not a concentration.
         let text = "\(aqi)" as NSString
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 20, weight: .semibold),
@@ -248,11 +248,11 @@ final class RingView: NSView {
         let cap = "AQI" as NSString
         let capSize = cap.size(withAttributes: capAttrs)
         let gap: CGFloat = 3.5          // breathing room between the reading and its scale
-        let top = centre.y + (size.height + gap + capSize.height) / 2
-        text.draw(at: NSPoint(x: (centre.x - size.width / 2).rounded(), y: (top - size.height).rounded()),
+        let numberBottom = centre.y - size.height / 2
+        let capBottom = numberBottom - gap - capSize.height
+        text.draw(at: NSPoint(x: (centre.x - size.width / 2).rounded(), y: numberBottom.rounded()),
                   withAttributes: attrs)
-        cap.draw(at: NSPoint(x: (centre.x - capSize.width / 2).rounded(),
-                             y: (top - size.height - gap - capSize.height).rounded()),
+        cap.draw(at: NSPoint(x: (centre.x - capSize.width / 2).rounded(), y: capBottom.rounded()),
                  withAttributes: capAttrs)
     }
 }
@@ -496,7 +496,7 @@ final class SparkView: NSView {
     }
 }
 
-// MARK: - The top of the menu: ring, place, band, plain verdict, and the chart with its 24h / 7d selector.
+// MARK: - The top of the menu: ring, place, band, and the chart with its 24h / 7d selector.
 
 /// A menu row built from controls. AppKit paints the selection behind a plain menu item, but not behind a row
 /// made of views, so these rows paint it themselves: without it a click on Refresh now looked swallowed. The
@@ -624,7 +624,6 @@ final class HeaderView: NSView {
     private let distance = NSTextField(labelWithString: "")
     private let pillFrost = NSVisualEffectView(frame: .zero)
     private let pill = PillView(frame: .zero)
-    private let verdict = NSTextField(wrappingLabelWithString: "")
     private let trendTitle = NSTextField(labelWithString: "")
     private let rangeControl = NSSegmentedControl(labels: ["24h", "7d"], trackingMode: .selectOne, target: nil, action: nil)
     private let chart = SparkView(frame: .zero)
@@ -650,10 +649,6 @@ final class HeaderView: NSView {
         pillFrost.wantsLayer = true
         pillFrost.layer?.cornerRadius = 7
         pillFrost.layer?.masksToBounds = true
-        verdict.font = NSFont.systemFont(ofSize: 13)
-        verdict.textColor = .labelColor
-        verdict.maximumNumberOfLines = 2
-        verdict.lineBreakMode = .byWordWrapping
         trendTitle.stringValue = "Last 24 hours"
         trendTitle.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
         trendTitle.textColor = .secondaryLabelColor
@@ -680,7 +675,6 @@ final class HeaderView: NSView {
         addSubview(place)
         addSubview(pill)
         addSubview(pillFrost, positioned: .below, relativeTo: pill)
-        addSubview(verdict)
         addSubview(trendTitle)
         addSubview(rangeControl)
         addSubview(chart)
@@ -695,22 +689,27 @@ final class HeaderView: NSView {
         ring.frame = NSRect(x: AppDelegate.leftInset, y: 10, width: 64, height: 64)
         let textX: CGFloat = AppDelegate.leftInset + 76
         let textW = max(120, AppDelegate.rightEdge - textX)
-        place.frame = NSRect(x: textX, y: 11, width: textW, height: 17)
+        // Two lines now: the station and the band. They are centred against the ring, so the block sits on the
+        // ring's middle instead of hanging from the top of the card.
+        let lineHeight: CGFloat = 17
+        let lineGap: CGFloat = 2
+        let blockTop = ring.frame.midY - (lineHeight * 2 + lineGap) / 2
+        place.frame = NSRect(x: textX, y: blockTop, width: textW, height: lineHeight)
         // A long band name ("Unhealthy for sensitive groups") needs the whole line: the AQI number is
         // already in the ring, so it steps aside rather than being squeezed.
         let pillNatural = ceil(pill.intrinsicContentSize.width)
         let pillWidth = min(pillNatural, textW)
         // A text field draws its text about 2 pt inside its frame; the pill draws its capsule from the frame
-        // edge, so it shifts by that much to sit on the same left edge as the title and the advice line.
+        // edge, so it shifts by that much to sit on the same left edge as the station name.
         let textInset: CGFloat = 2
-        pill.frame = NSRect(x: textX + textInset, y: 29, width: max(30, pillWidth), height: 17)
+        let pillY = blockTop + lineHeight + lineGap
+        pill.frame = NSRect(x: textX + textInset, y: pillY, width: max(30, pillWidth), height: lineHeight)
         pillFrost.frame = pill.frame
         // The arrow sits on the ring's shoulder, the way the app he pointed at puts it beside the number.
         badge.frame = NSRect(x: AppDelegate.leftInset + 50, y: 2, width: 22, height: 22)
         badge.needsLayout = true
         let pillEdge = textX + textInset + max(30, pillWidth) + 8
-        distance.frame = NSRect(x: pillEdge, y: 30, width: max(0, textW - (pillEdge - textX)), height: 15)
-        verdict.frame = NSRect(x: textX, y: 47, width: textW, height: 30)
+        distance.frame = NSRect(x: pillEdge, y: pillY + 1, width: max(0, textW - (pillEdge - textX)), height: 15)
         trendTitle.frame = NSRect(x: AppDelegate.leftInset - AppDelegate.textInset, y: 87, width: 150, height: 14)
         rangeControl.frame = NSRect(x: AppDelegate.rightEdge - 84, y: 84, width: 84, height: 20)
         chart.frame = NSRect(x: AppDelegate.leftInset, y: 106,
@@ -746,7 +745,6 @@ final class HeaderView: NSView {
         place.stringValue = r.placeText.isEmpty ? fallbackPlace : r.placeText
         place.font = HeaderView.fitPlace(place.stringValue)
         applyBandColour()
-        verdict.stringValue = r.band.verdict
         badge.arrow = log.arrow(key)
         distance.stringValue = Format.distanceShort(distanceKm) ?? ""
         distance.isHidden = distance.stringValue.isEmpty
@@ -774,8 +772,10 @@ final class HeaderView: NSView {
         } else {
             chart.emptyNote = "First reading logged. The line starts after the next check."
         }
+        // The ends of the line say the span themselves: the clock time the log starts at on the left, "now" on the
+        // right, and "24h ago" (or "7d ago") once the log covers the whole window. No sentence needed.
         if let first = log.startedAt(key), now.timeIntervalSince(first) < range.seconds * 0.85 {
-            axisStart.stringValue = "logging since \(Format.dayMonth(first)) \(Format.clock(first))"
+            axisStart.stringValue = Format.clock(first)
         } else {
             axisStart.stringValue = range.axisStart
         }

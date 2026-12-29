@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.5
+
+- The reading sits on the ring's centre now, with the AQI label below it toward the gap, so the number looks centred
+  rather than the number and the label together.
+- The ring's glow is stronger: 34% at the ring's inner edge in a dark menu and 17% in a light one, still clear in the
+  middle where the number sits.
+- The line under the band name is gone. The card's two lines, the station and the band, are centred against the ring
+  instead of hanging from the top of the card.
+- The sentence under the chart is gone. The axis reads as two ends now: the clock time the log starts at on the left,
+  "now" on the right, and "24h ago" or "7d ago" once the log covers the whole window.
+
 ## 1.3.4
 
 - The app is called **Halo AQI**. The bundle, the DMG, the menus, the alerts and the settings window all say
