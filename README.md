@@ -32,7 +32,9 @@ Add it in **Settings → Provider**. It is stored in your own Keychain, never in
 - **The ring** carries the reading, labelled AQI, filled to scale in the colour of the band the air is in now, with a soft glow in the same colour, and a trend arrow on its shoulder: north-east when the air is getting worse, south-east when it is getting better, flat when it has not really moved.
 - **The band** as coloured words ("Moderate", "Unhealthy for sensitive groups") and the distance to the station the reading came from.
 - **A 24-hour or 7-day chart** of the readings this Mac collected. Neither provider sends history, so the app keeps its own log, one reading per check, and draws real gaps as gaps.
-- **Pollutant squares** for every pollutant the provider sends, each with its AQI score.
+- **Pollutants as plain figures** for every pollutant the provider sends, each with its AQI score, with only the main one in the band's colour.
+- **The weather**, if you leave it on: the condition and its symbol, the feels-like temperature, and the actual temperature and humidity beside it. It is model data for your area from Open-Meteo, not a reading from a station down the road, and it is credited with a link where it is shown.
+- **Eight menu bar styles**, in Settings: ring + AQI, plain AQI + number, ring + number, open gauge + number, dot + number, number only, number + trend, and worst pollutant. The ring, the gauge and the dot take the band's colour, so the bar still tells you at a glance.
 - **Source, station, measurement time** and the data credit, with the source row opening the provider's site.
 
 ## Alerts
@@ -52,11 +54,13 @@ Because every build is ad-hoc signed, macOS asks for **Keychain access again aft
 
 ## Privacy
 
-No account, no analytics, no server of its own. The app talks to the provider (or providers) whose key you add, to GitHub to check for updates, and to Apple's geocoder when you type a city. It keeps one small log of its own readings on your Mac at `~/Library/Application Support/HaloAQIMenu/history.json` for the chart, and that file never leaves the Mac.
+No account, no analytics, no server of its own. The app talks to the provider (or providers) whose key you add, to `api.open-meteo.com` for the weather if you leave that on, to GitHub to check for updates, and to Apple's geocoder when you type a city. It keeps one small log of its own readings on your Mac at `~/Library/Application Support/HaloAQIMenu/history.json` for the chart, and that file never leaves the Mac.
 
 ## Credit and terms
 
 IQAir data comes from [IQAir](https://www.iqair.com). WAQI data comes from the [World Air Quality Index Project](https://waqi.info) and the agencies named under each reading, and is credited in the app as WAQI's terms require. WAQI's terms do not allow selling the data, using it in paid apps, or redistributing it as archived data.
+
+Weather data by [Open-Meteo.com](https://open-meteo.com), used under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). It is forecast model output for the area around you, not a measurement from a nearby station, so treat it as an outlook rather than a reading.
 
 Both providers' numbers are shown on the US AQI scale. Times are the provider's measurement time, shown in your Mac's time zone.
 

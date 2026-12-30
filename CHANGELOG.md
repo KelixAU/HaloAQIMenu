@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5
+
+- The card and the menu bar can show the current weather: the condition in words with its own symbol, the feels-like
+  temperature, and the actual temperature over the humidity at half size. Day and night variants, all SF Symbols, so
+  nothing is bundled.
+- The weather comes from Open-Meteo. One request each time the air is checked, at the same coordinates, no key. It is
+  CC BY 4.0, so the card carries a link to open-meteo.com beside the numbers, and the README and Settings credit it.
+- It is model data for the area, not a station reading, and it is said that way wherever it appears.
+- One switch in Settings, General, turns it off; the air reading is untouched either way. A weather failure gets its
+  own quiet line and never disturbs the reading.
+- Units follow the Mac: degrees Fahrenheit where the Mac is set to US units, Celsius everywhere else.
+
 ## 1.4
 
 - The menu bar has eight styles, picked in Settings: Ring + AQI, plain AQI + number, ring + number, open gauge +

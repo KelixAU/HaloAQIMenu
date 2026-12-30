@@ -1,6 +1,4 @@
-- The menu bar has eight styles now, picked in Settings; Ring + AQI is the default.
-- The card is calmer: one accent colour, station and distance on one line, plain pollutant figures, the source credited once.
-- The chart has a 100 line, and a lone reading shows as a dot rather than a broken line.
-- Fixed: the offline line could run past the card and leave a clipped copy at the bottom.
-- Fixed: "Refreshing..." could stick for good after sleep, and the app kept an old reading.
-- Also in this one: one app for both chips, the login fix, and an update box that no longer cuts its notes off.
+- Weather is in: the condition and its symbol, the feels-like temperature, and the actual temperature and humidity beside it.
+- It shows in the card and in the menu bar, and it is one switch in Settings if you would rather not have it.
+- It comes from Open-Meteo, needs no key, and is credited with a link where it is shown. It is model data for the area, not a station reading.
+- It is checked with the air, every 30 minutes, and the app asks again as soon as the Mac wakes or the connection returns.

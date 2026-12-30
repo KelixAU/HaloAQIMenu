@@ -1115,6 +1115,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastAttempt: Date?
     private var inFlight = false
     private var requestStartedAt: Date?     // so a request that never comes back cannot block every later check
+    private var weather: Weather?           // Open-Meteo's current conditions, when the option is on
+    private var weatherError: String?
+    private var weatherInFlight = false
+    private var weatherAttempt: Date?
+    private var weatherStartedAt: Date?
     private weak var refreshRowButton: NSButton?
     private weak var errorField: NSTextField?
     private var menuOpen = false
@@ -1170,6 +1175,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return event
         }
         if KeyStore.get(provider) == nil { openSettings() }
+        // A few seconds after the first air check, so the reading has already worked out where this Mac is.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.refreshWeather(force: false) }
         repairLoginItemIfMoved()
         renameBundleIfNeeded()
     }
@@ -1328,6 +1335,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastAttempt = nil
         refresh(force: true)
         refreshOthers(force: true)
+        refreshWeather(force: true)
     }
 
     private func tick() {
@@ -1336,6 +1344,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // own way back when the connection returns or the Mac comes out of sleep, without him clicking anything.
         refresh(force: lastError != nil)
         refreshOthers(force: false)  // the other provider, if it has a key, on the same cycle
+        refreshWeather(force: lastError != nil)
     }
 
     // MARK: settings the Settings window reads and writes
@@ -1357,6 +1366,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var style: DisplayStyle {
         get { DisplayStyle(rawValue: defaults.string(forKey: "displayStyle") ?? "") ?? .standard }
         set { defaults.set(newValue.rawValue, forKey: "displayStyle"); rebuildMenu() }
+    }
+
+    /// Whether the card and the menu bar show the weather as well as the air. On by default: it is the reason the
+    /// option exists, and the switch is one click away in Settings for anyone who would rather not.
+    var showWeather: Bool {
+        get { (defaults.object(forKey: "showWeather") as? Bool) ?? true }
+        set { defaults.set(newValue, forKey: "showWeather"); rebuildMenu(); setBarTitle(Date()) }
     }
 
     var savedPlace: Place? {
@@ -1599,6 +1615,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }.resume()
     }
 
+    // MARK: weather, from Open-Meteo (no key, CC BY 4.0, so the card carries a link to them)
+
+    /// One request on the same 30-minute cycle as the air check, at whichever point the reading already uses.
+    /// Weather failing never touches the reading: it sets its own line and the card carries on.
+    private func refreshWeather(force: Bool) {
+        guard showWeather else { return }
+        if weatherInFlight {
+            if let started = weatherStartedAt, Date().timeIntervalSince(started) > 60 {
+                weatherInFlight = false
+            } else {
+                return
+            }
+        }
+        let now = Date()
+        if let last = weatherAttempt, now.timeIntervalSince(last) < (force ? 20 : 30 * 60) { return }
+        weatherAttempt = now
+        weatherWithCoordinates { [weak self] lat, lon in
+            guard let self = self else { return }
+            // Fahrenheit where the Mac is set to US units. Locale.measurementSystem is macOS 13 and the app runs on
+            // 11, so the older NSLocale key is used instead: same answer, available on every version the app supports.
+            let unitSystem = (Locale.current as NSLocale).object(forKey: NSLocale.Key.measurementSystem) as? String
+            let fahrenheit = unitSystem == NSLocale.MeasurementSystem.us.rawValue
+            guard let url = WeatherRequest.url(lat: lat, lon: lon, fahrenheit: fahrenheit) else { return }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 20
+            self.weatherInFlight = true
+            self.weatherStartedAt = Date()
+            URLSession.shared.dataTask(with: req) { [weak self] data, _, error in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.weatherInFlight = false
+                    if let error = error {
+                        self.weatherError = Format.networkText(error, name: "Open-Meteo")
+                    } else if let data = data, let w = WeatherParser.parse(data, fahrenheit: fahrenheit) {
+                        self.weather = w
+                        self.weatherError = nil
+                    } else {
+                        self.weatherError = "Open-Meteo's answer didn't make sense."
+                    }
+                    self.refreshMenu()
+                }
+            }.resume()
+        }
+    }
+
+    /// The same point the air reading uses: the Mac's own location, or the typed place.
+    private func weatherWithCoordinates(_ done: @escaping (Double, Double) -> Void) {
+        if let c = lastCoords { done(c.lat, c.lon); return }
+        if let place = savedPlace { done(place.lat, place.lon); return }
+        locator.request { coord in
+            if let c = coord { done(c.latitude, c.longitude) }
+        }
+    }
+
     // MARK: menu (readings only; every setting lives in the Settings window)
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -1780,6 +1850,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else if lastError == nil {
             menu.addItem(row("", inFlight ? "Loading…" : "No reading yet", quiet: true))
         }
+        if showWeather {
+            if let w = weather { menu.addItem(weatherItem(w)) }
+            if let e = weatherError { menu.addItem(row("", "⚠︎ " + e, quiet: true)) }
+        }
         menu.addItem(sourceRow())
         let missingKeys = Provider.allCases.filter { !hasKey($0) }
         if !missingKeys.isEmpty {
@@ -1867,6 +1941,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshFeedback = "Refreshing…"
         refreshMenu()
         refresh(force: true)
+        refreshWeather(force: true)
         // A refresh that returns early (it refuses a second check within 20 seconds) still has to clear the row.
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
             guard let self = self, self.refreshFeedback == "Refreshing…" else { return }
@@ -2263,6 +2338,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// The Source row: the provider's attribution, and the whole row opens the site behind the reading so
     /// it can be checked there. The text wraps as before, so a long attribution is never cut off.
+    /// The weather block: the condition's glyph and words with Open-Meteo's credit on that line, then the feels-like
+    /// as the figure with the actual temperature over the humidity beside it. One accent stays the rule, so none of
+    /// this takes the band colour.
+    private func weatherItem(_ w: Weather) -> NSMenuItem {
+        let height: CGFloat = 60
+        let view = NSView(frame: NSRect(x: 0, y: 0,
+                                       width: AppDelegate.leftInset + AppDelegate.contentWidth + 12,
+                                       height: height))
+
+        if let name = w.symbolName,
+           let symbol = NSImage(systemSymbolName: name, accessibilityDescription: w.condition) {
+            let icon = NSImageView(frame: NSRect(x: AppDelegate.leftInset, y: height - 4 - 14, width: 14, height: 14))
+            icon.image = symbol
+            icon.contentTintColor = .secondaryLabelColor
+            view.addSubview(icon)
+        }
+        let words = NSTextField(labelWithString: w.condition)
+        words.font = NSFont.systemFont(ofSize: 11)
+        words.textColor = .secondaryLabelColor
+        words.lineBreakMode = .byTruncatingTail
+        words.frame = NSRect(x: AppDelegate.leftInset + 21 - AppDelegate.textInset, y: height - 4 - 15,
+                             width: 200, height: 15)
+        view.addSubview(words)
+
+        // The licence asks for a link next to any place the data is shown, so the credit is here, on this line.
+        let creditFont = NSFont.systemFont(ofSize: 9.5)
+        let credit = "Open-Meteo  ↗"
+        let creditWidth = ceil((credit as NSString).size(withAttributes: [.font: creditFont]).width) + 2
+        let link = NSButton(frame: NSRect(x: AppDelegate.rightEdge - creditWidth, y: height - 4 - 16,
+                                          width: creditWidth, height: 16))
+        link.isBordered = false
+        link.bezelStyle = .inline
+        link.focusRingType = .none
+        link.alignment = .right
+        link.attributedTitle = NSAttributedString(string: credit, attributes: [
+            .font: creditFont, .foregroundColor: NSColor.tertiaryLabelColor])
+        link.target = self
+        link.action = #selector(openWeatherSite)
+        link.toolTip = "Weather data by Open-Meteo.com"
+        view.addSubview(link)
+
+        let figure = NSTextField(labelWithString: Format.temperature(w.feelsLike, fahrenheit: w.fahrenheit))
+        figure.font = NSFont.monospacedDigitSystemFont(ofSize: 24, weight: .medium)
+        figure.textColor = .labelColor
+        figure.frame = NSRect(x: AppDelegate.leftInset - AppDelegate.textInset, y: 4, width: 90, height: 30)
+        view.addSubview(figure)
+
+        let feel = NSTextField(labelWithString: "feels like")
+        feel.font = NSFont.systemFont(ofSize: 9.5)
+        feel.textColor = .tertiaryLabelColor
+        feel.frame = NSRect(x: AppDelegate.leftInset, y: 2, width: 90, height: 12)
+        view.addSubview(feel)
+
+        let actual = NSTextField(labelWithString: Format.temperature(w.actual, fahrenheit: w.fahrenheit) + " actual")
+        actual.font = NSFont.systemFont(ofSize: 11)
+        actual.textColor = .secondaryLabelColor
+        actual.frame = NSRect(x: AppDelegate.leftInset + 64 - AppDelegate.textInset, y: 26, width: 160, height: 15)
+        view.addSubview(actual)
+
+        let humid = NSTextField(labelWithString: "\(w.humidity)% humidity")
+        humid.font = NSFont.systemFont(ofSize: 11)
+        humid.textColor = .secondaryLabelColor
+        humid.frame = NSRect(x: AppDelegate.leftInset + 64 - AppDelegate.textInset, y: 10, width: 160, height: 15)
+        view.addSubview(humid)
+
+        let item = NSMenuItem()
+        item.view = view
+        item.isEnabled = true      // enabled so the credit link inside it receives the click
+        item.target = nil
+        item.action = nil
+        return item
+    }
+
+    @objc private func openWeatherSite() {
+        statusItem?.menu?.cancelTracking()
+        if let url = URL(string: "https://open-meteo.com/") { NSWorkspace.shared.open(url) }
+    }
+
     /// One quiet line under the chart: when the reading was measured, when the app last checked, and the source
     /// credited once as the link that opens its site. This is what replaced the old "Measured" row and "Source" row,
     /// which between them said the same two things twice.
@@ -2500,8 +2653,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let font = NSFont.menuBarFont(ofSize: 0)
         let colour = b.tint.map { AppDelegate.bandColour($0) } ?? NSColor.labelColor
-        button.attributedTitle = NSAttributedString(string: words,
-                                                    attributes: [.font: font, .foregroundColor: colour])
+        let title = NSMutableAttributedString(string: words,
+                                             attributes: [.font: font, .foregroundColor: colour])
+        if showWeather, let w = weather, let block = weatherBarImage(w) {
+            // The weather rides in the title as an attachment, so the status item is measured as one run of text
+            // and the AQI keeps its own drawn glyph on the left.
+            title.append(NSAttributedString(string: "  "))
+            let attachment = NSTextAttachment()
+            attachment.image = block
+            attachment.bounds = NSRect(x: 0, y: (font.capHeight - block.size.height) / 2 + 1,
+                                       width: block.size.width, height: block.size.height)
+            title.append(NSAttributedString(attachment: attachment))
+        }
+        button.attributedTitle = title
         button.image = b.glyph.map { barGlyph($0, band: shown?.band) }
         button.imagePosition = .imageLeading
         button.imageScaling = .scaleNone
@@ -2512,6 +2676,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static func bandColour(_ band: Band) -> NSColor {
         let (r, g, bl) = band.rgb
         return NSColor(srgbRed: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(bl) / 255, alpha: 1)
+    }
+
+    /// The weather as the menu bar shows it: the condition's glyph, the feels-like in the bar's own size, and the
+    /// actual temperature over the humidity at half size. Drawn into one image because a status item's title is a
+    /// single line, and this is the only way to stack two.
+    private func weatherBarImage(_ w: Weather) -> NSImage? {
+        let degrees = Format.temperature(w.feelsLike, fahrenheit: w.fahrenheit)
+        let actual = Format.temperature(w.actual, fahrenheit: w.fahrenheit)
+        let humidity = "\(w.humidity)%"
+        let big = NSFont.menuBarFont(ofSize: 0)
+        let small = NSFont.systemFont(ofSize: 8.5)
+        let symbolName = w.symbolName
+        let symbol = symbolName.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+
+        let degreesWidth = ceil((degrees as NSString).size(withAttributes: [.font: big]).width)
+        let smallWidth = ceil(max((actual as NSString).size(withAttributes: [.font: small]).width,
+                                  (humidity as NSString).size(withAttributes: [.font: small]).width))
+        let glyph: CGFloat = symbol == nil ? 0 : 15
+        let gap: CGFloat = 5
+        let width = glyph + degreesWidth + gap + smallWidth
+        let height: CGFloat = 18
+        guard width > 4 else { return nil }
+
+        let image = NSImage(size: NSSize(width: width, height: height), flipped: false) { _ in
+            if let symbol = symbol {
+                // The symbol arrives as a template, so it is drawn first and the label colour is laid over it:
+                // nothing else is drawn in that box, so the fill tints the glyph and leaves the rest clear.
+                let box = NSRect(x: 0, y: (height - 12) / 2, width: 12, height: 12)
+                symbol.draw(in: box)
+                NSColor.labelColor.set()
+                box.fill(using: .sourceAtop)
+            }
+            let bigSize = (degrees as NSString).size(withAttributes: [.font: big])
+            (degrees as NSString).draw(at: NSPoint(x: glyph, y: (height - bigSize.height) / 2),
+                                       withAttributes: [.font: big, .foregroundColor: NSColor.labelColor])
+            let smallAttrs: [NSAttributedString.Key: Any] = [
+                .font: small, .foregroundColor: NSColor.labelColor.withAlphaComponent(0.8),
+            ]
+            let x = glyph + degreesWidth + gap
+            let line = ceil((humidity as NSString).size(withAttributes: smallAttrs).height)
+            (actual as NSString).draw(at: NSPoint(x: x, y: height / 2 + 1), withAttributes: smallAttrs)
+            (humidity as NSString).draw(at: NSPoint(x: x, y: height / 2 - line + 1), withAttributes: smallAttrs)
+            return true
+        }
+        image.isTemplate = false
+        return image
     }
 
     /// The menu bar's mark, drawn rather than typed so it carries the band colour: the app's own ring, an open
@@ -2789,6 +2999,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     private var placeStatus: NSTextField!
     private var stylePopup: NSPopUpButton!
     private var manualChosen = false
+    private var weatherCheck: NSButton!
     private var loginCheck: NSButton!
     private var loginStatus: NSTextField!
     private var trendPopup: NSPopUpButton!
@@ -2883,13 +3094,20 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         general.addNote("The app logs its own history: one reading per check, kept 7 days, per provider and place.",
                         tip: "Neither provider sends history. Each provider, and each place or station, keeps a separate log, so the chart only ever shows the source on screen and never mixes WAQI with IQAir. Both are checked in the background when they have a key, about 96 calls a day at most across the two, well inside IQAir's 500 a day. Nothing is collected while the Mac sleeps, a new install starts empty, and the 7-day view fills in over a week.")
 
+        general.add(header("Weather"), height: 17, width: 300, gapAfter: 6)
+        weatherCheck = NSButton(checkboxWithTitle: "Show current weather from Open-Meteo",
+                                target: self, action: #selector(weatherToggled(_:)))
+        general.add(weatherCheck, height: 18, width: 390, gapAfter: 6)
+        general.addNote("Model data for this area, not a station reading: the feels-like, the actual temperature and the humidity. One request each time the air is checked, no key needed.",
+                        tip: "Weather data by Open-Meteo.com, under CC BY 4.0. The card carries the link their licence asks for.")
+
         general.add(header("Startup"), height: 17, width: 300, gapAfter: 6)
         loginCheck = NSButton(checkboxWithTitle: "Open Halo AQI when I log in", target: self, action: #selector(loginToggled(_:)))
         general.add(loginCheck, height: 18, width: 390, gapAfter: 6)
         loginStatus = general.addNote("")
 
         general.add(header("Credit and terms"), height: 17, width: 300, gapAfter: 6)
-        general.addNote("IQAir data comes from IQAir (iqair.com). WAQI data comes from the World Air Quality Index Project (waqi.info) and the agencies named under each reading; WAQI requires that credit, and does not allow selling the data, using it in paid apps, or redistributing it as archived data. Both providers' AQI is shown on the US scale, in this Mac's time zone.",
+        general.addNote("IQAir data comes from IQAir (iqair.com). WAQI data comes from the World Air Quality Index Project (waqi.info) and the agencies named under each reading; WAQI requires that credit, and does not allow selling the data, using it in paid apps, or redistributing it as archived data. Weather data comes from Open-Meteo (open-meteo.com) under CC BY 4.0. All AQI figures are on the US scale, in this Mac's time zone.",
                         tip: "The app keeps one small private log of its own readings on this Mac for the chart, and sends it nowhere.")
 
         // The version lives here rather than in the menu, which keeps the menu for readings and actions.
@@ -3038,6 +3256,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             }
         }
         if let i = DisplayStyle.allCases.firstIndex(of: owner.style) { stylePopup.selectItem(at: i) }
+        weatherCheck.state = owner.showWeather ? .on : .off
         if let i = TrendRange.allCases.firstIndex(of: owner.trendRange) { trendPopup.selectItem(at: i) }
         alertCheck.state = owner.alertsOn ? .on : .off
         thresholdField.stringValue = "\(owner.alertThreshold)"
@@ -3209,6 +3428,11 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     private func setLoginStatus(_ text: String) {
         guard let page = panes.first(where: { $0.item.label == "General" })?.page else { return }
         page.setNote(loginStatus, text)
+    }
+
+    @objc private func weatherToggled(_ sender: NSButton) {
+        owner.showWeather = sender.state == .on
+        sync()
     }
 
     @objc private func loginToggled(_ sender: NSButton) {

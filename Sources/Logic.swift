@@ -402,18 +402,30 @@ enum Format {
             : "WAQI's nearest station is about \(Int(km.rounded())) km away, so this is not your exact area."
     }
 
+    /// A temperature as the card and the menu bar show it: whole degrees and the degree sign, no unit letter,
+    /// because the number sits beside a figure the reader already knows the scale of.
+    static func temperature(_ value: Double, fahrenheit: Bool) -> String {
+        guard value.isFinite else { return "–" }
+        return "\(Int(value.rounded()))\u{00B0}"
+    }
+
     /// macOS's own sentence for a failed request ("The Internet connection appears to be offline") is long and says
     /// nothing about what the app was doing. These are the same failures in a line that fits the card.
     static func networkText(_ error: Error, provider: Provider) -> String {
+        networkText(error, name: provider.name)
+    }
+
+    /// The same wording for a service that is not one of the two air-quality providers.
+    static func networkText(_ error: Error, name: String) -> String {
         let ns = error as NSError
         if ns.domain == NSURLErrorDomain {
             switch ns.code {
             case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost:
-                return "Can't reach \(provider.name). This Mac is offline."
+                return "Can't reach \(name). This Mac is offline."
             case NSURLErrorTimedOut:
-                return "\(provider.name) didn't answer in time."
+                return "\(name) didn't answer in time."
             case NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorDNSLookupFailed:
-                return "Can't reach \(provider.name)."
+                return "Can't reach \(name)."
             default:
                 break
             }
@@ -593,6 +605,123 @@ enum AppVersion {
             if x != y { return x > y }
         }
         return false
+    }
+}
+
+// MARK: - Weather. Open-Meteo's current conditions: model output for the area, not a station reading.
+
+/// The current weather at the app's own coordinates, reduced to what the card and the menu bar show.
+struct Weather: Equatable {
+    let feelsLike: Double          // apparent_temperature
+    let actual: Double             // temperature_2m
+    let humidity: Int              // relative_humidity_2m
+    let code: Int                  // weather_code, a WMO code
+    let isDay: Bool
+    let observedAt: Date?          // the model's own timestamp
+    let fahrenheit: Bool           // which unit the numbers are in
+
+    /// The condition in words, for the card. WMO codes, as Open-Meteo documents them.
+    var condition: String { WeatherCondition.words(code) }
+
+    /// The SF Symbol that stands for the condition, day or night. Nil when the code is one we do not know.
+    var symbolName: String? { WeatherCondition.symbol(code: code, isDay: isDay) }
+}
+
+enum WeatherCondition {
+    static func words(_ code: Int) -> String {
+        switch code {
+        case 0: return "Clear sky"
+        case 1: return "Mainly clear"
+        case 2: return "Partly cloudy"
+        case 3: return "Overcast"
+        case 45: return "Fog"
+        case 48: return "Freezing fog"
+        case 51: return "Light drizzle"
+        case 53: return "Drizzle"
+        case 55: return "Heavy drizzle"
+        case 56, 57: return "Freezing drizzle"
+        case 61: return "Light rain"
+        case 63: return "Rain"
+        case 65: return "Heavy rain"
+        case 66, 67: return "Freezing rain"
+        case 71: return "Light snow"
+        case 73: return "Snow"
+        case 75: return "Heavy snow"
+        case 77: return "Snow grains"
+        case 80: return "Light showers"
+        case 81: return "Showers"
+        case 82: return "Heavy showers"
+        case 85: return "Snow showers"
+        case 86: return "Heavy snow showers"
+        case 95: return "Thunderstorm"
+        case 96, 99: return "Thunderstorm with hail"
+        default: return "Unknown conditions"
+        }
+    }
+
+    /// Every symbol named here exists on macOS 11, which is the app's floor. A missing one costs the glyph and
+    /// nothing else: the caller leaves it out rather than drawing something wrong.
+    static func symbol(code: Int, isDay: Bool) -> String? {
+        switch code {
+        case 0: return isDay ? "sun.max" : "moon.stars"
+        case 1: return isDay ? "sun.min" : "moon"
+        case 2: return isDay ? "cloud.sun" : "cloud.moon"
+        case 3: return "cloud"
+        case 45, 48: return "cloud.fog"
+        case 51, 53, 55, 56, 57: return "cloud.drizzle"
+        case 61, 63, 65, 66, 67, 80, 81, 82: return "cloud.rain"
+        case 71, 73, 75, 77, 85, 86: return "cloud.snow"
+        case 95, 96, 99: return "cloud.bolt.rain"
+        default: return nil
+        }
+    }
+}
+
+enum WeatherParser {
+    /// Reads Open-Meteo's JSON. Nil when the answer is not a current-conditions block at all, which is what an
+    /// error body looks like.
+    static func parse(_ data: Data, fahrenheit: Bool) -> Weather? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let current = root["current"] as? [String: Any],
+              let feels = number(current["apparent_temperature"]),
+              let actual = number(current["temperature_2m"]),
+              let humidity = number(current["relative_humidity_2m"])
+        else { return nil }
+        let code = Int(number(current["weather_code"]) ?? 0)
+        let day = (number(current["is_day"]) ?? 1) != 0
+        var observed: Date?
+        if let t = current["time"] as? String {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.timeZone = TimeZone.current
+            f.dateFormat = "yyyy-MM-dd'T'HH:mm"
+            observed = f.date(from: t)
+        }
+        return Weather(feelsLike: feels, actual: actual, humidity: Int(humidity.rounded()),
+                       code: code, isDay: day, observedAt: observed, fahrenheit: fahrenheit)
+    }
+
+    /// JSON numbers arrive as Int or Double depending on whether they happen to be whole.
+    private static func number(_ any: Any?) -> Double? {
+        if let d = any as? Double { return d }
+        if let i = any as? Int { return Double(i) }
+        if let s = any as? String { return Double(s) }
+        return nil
+    }
+}
+
+enum WeatherRequest {
+    /// One request for the current conditions at a point. No key: Open-Meteo's free tier needs none, and the
+    /// data is CC BY 4.0, which is why the card carries a link to open-meteo.com beside the numbers.
+    static func url(lat: Double, lon: Double, fahrenheit: Bool) -> URL? {
+        guard lat.isFinite, lon.isFinite, abs(lat) <= 90, abs(lon) <= 180 else { return nil }
+        var text = "https://api.open-meteo.com/v1/forecast?latitude="
+        text += String(format: "%.4f", lat)
+        text += "&longitude=" + String(format: "%.4f", lon)
+        text += "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,is_day"
+        text += "&timezone=auto"
+        if fahrenheit { text += "&temperature_unit=fahrenheit" }
+        return URL(string: text)
     }
 }
 

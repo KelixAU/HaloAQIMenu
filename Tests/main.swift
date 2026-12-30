@@ -518,5 +518,48 @@ check(Format.networkText(timedOut, provider: .waqi) == "WAQI didn't answer in ti
 let odd = NSError(domain: "com.example", code: 42, userInfo: nil)
 check(Format.networkText(odd, provider: .waqi).hasPrefix("Network problem: "), "anything else keeps the generic wording")
 
+// Weather: one Open-Meteo request, the block it answers with, and the words and symbols for its codes.
+let weatherURL = WeatherRequest.url(lat: 51.4539, lon: -2.5877, fahrenheit: false)
+check(weatherURL?.host == "api.open-meteo.com", "weather goes to open-meteo")
+check(weatherURL?.absoluteString.contains("latitude=51.4539") == true, "the latitude is in the request")
+check(weatherURL?.absoluteString.contains("apparent_temperature") == true, "apparent temperature is asked for")
+check(weatherURL?.absoluteString.contains("weather_code") == true, "the condition code is asked for")
+check(weatherURL?.absoluteString.contains("api_key") == false, "no key: the free tier needs none")
+check(weatherURL?.absoluteString.contains("temperature_unit") == false, "celsius by default")
+check(WeatherRequest.url(lat: 40.7, lon: -74, fahrenheit: true)?.absoluteString.contains("temperature_unit=fahrenheit") == true,
+      "fahrenheit is asked for when the Mac is set to it")
+check(WeatherRequest.url(lat: 200, lon: 0, fahrenheit: false) == nil, "an impossible latitude makes no request")
+
+// The shape below is a real answer from the API, cut to the fields the app reads.
+let weatherJSON = Data("""
+{"latitude":51.44617,"longitude":-2.5865326,"utc_offset_seconds":0,"timezone":"Europe/London",
+"current_units":{"temperature_2m":"\u{00B0}C","relative_humidity_2m":"%","apparent_temperature":"\u{00B0}C"},
+"current":{"time":"2026-12-30T03:15","interval":900,"temperature_2m":9.9,"relative_humidity_2m":89,
+"apparent_temperature":7.2,"weather_code":51,"is_day":0}}
+""".utf8)
+let weather = WeatherParser.parse(weatherJSON, fahrenheit: false)
+check(weather?.feelsLike == 7.2, "apparent temperature parsed")
+check(weather?.actual == 9.9, "actual temperature parsed")
+check(weather?.humidity == 89, "humidity parsed")
+check(weather?.isDay == false, "is_day 0 is night")
+check(weather?.condition == "Light drizzle", "code 51 is light drizzle")
+check(weather?.symbolName == "cloud.drizzle", "code 51 has a drizzle symbol")
+check(weather?.observedAt != nil, "the model's own timestamp parsed")
+check(WeatherParser.parse(Data("{\"error\":true,\"reason\":\"bad\"}".utf8), fahrenheit: false) == nil,
+      "an error body is not weather")
+let wholeNumbers = Data("{\"current\":{\"temperature_2m\":24,\"relative_humidity_2m\":68,\"apparent_temperature\":26,\"weather_code\":2,\"is_day\":1}}".utf8)
+check(WeatherParser.parse(wholeNumbers, fahrenheit: false)?.feelsLike == 26, "whole numbers parse as numbers")
+check(WeatherParser.parse(wholeNumbers, fahrenheit: false)?.symbolName == "cloud.sun", "a clear day code gives a day symbol")
+check(WeatherCondition.symbol(code: 0, isDay: true) == "sun.max", "clear sky by day is the sun")
+check(WeatherCondition.symbol(code: 0, isDay: false) == "moon.stars", "clear sky at night is the moon")
+check(WeatherCondition.symbol(code: 95, isDay: true) == "cloud.bolt.rain", "a thunderstorm has a storm symbol")
+check(WeatherCondition.symbol(code: 1234, isDay: true) == nil, "an unknown code has no symbol")
+check(WeatherCondition.words(1234) == "Unknown conditions", "an unknown code still says something")
+check(WeatherCondition.words(2) == "Partly cloudy", "code 2 is partly cloudy")
+check(WeatherCondition.words(65) == "Heavy rain", "code 65 is heavy rain")
+check(Format.temperature(26.4, fahrenheit: false) == "26\u{00B0}", "a temperature is whole degrees and a sign")
+check(Format.temperature(26.6, fahrenheit: false) == "27\u{00B0}", "a temperature rounds")
+check(Format.temperature(.nan, fahrenheit: true) == "–", "a nonsense temperature is a dash")
+
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)
