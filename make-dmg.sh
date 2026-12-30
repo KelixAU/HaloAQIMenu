@@ -18,8 +18,14 @@ ln -s /Applications dist/Applications
 cp OPEN-ME-FIRST.txt dist/
 cp LICENSE dist/
 
-# Verify the bundle really is both architectures before it is packaged.
-lipo -archs "dist/Halo AQI.app/Contents/MacOS/HaloAQIMenu"
+# The DMG is meant to run on both kinds of Mac, so check the app really carries both slices before packaging it
+# rather than printing the answer and hoping. A single-architecture build stops here instead of shipping as universal.
+ARCHS=$(lipo -archs "dist/Halo AQI.app/Contents/MacOS/HaloAQIMenu")
+echo "Architectures: $ARCHS"
+case "$ARCHS" in
+  *arm64*x86_64*|*x86_64*arm64*) ;;
+  *) echo "Not universal ($ARCHS): refusing to package this as the download."; exit 1 ;;
+esac
 
 hdiutil create -volname "Halo AQI" -srcfolder dist -ov -format UDZO "$NAME.dmg"
 echo "Built $NAME.dmg"

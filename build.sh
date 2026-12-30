@@ -1,14 +1,29 @@
 #!/bin/sh
 # Builds "build/Halo AQI.app" with the Swift compiler from Xcode or the Command Line Tools. No Xcode project needed.
+# UNIVERSAL=1 builds one app carrying both slices, Apple silicon and Intel; make-dmg.sh sets it for the DMG.
 set -e
 cd "$(dirname "$0")"
 APP="build/Halo AQI.app"
 rm -rf build
 mkdir -p "$APP/Contents/MacOS"
-ARCH="$(uname -m)"
-swiftc -O -swift-version 5 -target "$ARCH-apple-macos11.0" \
-  Sources/Logic.swift Sources/main.swift \
-  -o "$APP/Contents/MacOS/HaloAQIMenu"
+BIN="$APP/Contents/MacOS/HaloAQIMenu"
+if [ "$UNIVERSAL" = "1" ]; then
+  # One binary for both kinds of Mac. The macOS SDK can cross-compile either way, so this works on an Apple silicon
+  # Mac and on an Intel one, and the DMG comes out the same whichever machine built it.
+  mkdir -p build/slices
+  for ARCH in arm64 x86_64; do
+    swiftc -O -swift-version 5 -target "$ARCH-apple-macos11.0" \
+      Sources/Logic.swift Sources/main.swift \
+      -o "build/slices/HaloAQIMenu-$ARCH"
+  done
+  lipo -create -output "$BIN" build/slices/HaloAQIMenu-arm64 build/slices/HaloAQIMenu-x86_64
+  lipo -archs "$BIN" | sed 's/^/Architectures: /'
+else
+  ARCH="$(uname -m)"
+  swiftc -O -swift-version 5 -target "$ARCH-apple-macos11.0" \
+    Sources/Logic.swift Sources/main.swift \
+    -o "$BIN"
+fi
 cp Info.plist "$APP/Contents/Info.plist"
 mkdir -p "$APP/Contents/Resources"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"

@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.4
+
+- The menu bar has eight styles, picked in Settings: Ring + AQI, plain AQI + number, ring + number, open gauge +
+  number, dot + number, number only, number + trend, and worst pollutant. Ring + AQI is the default.
+- The dropdown card is restyled. One accent colour, the station and its distance on one line, pollutants as plain
+  figures, the source credited once as a link, and a quiet line saying when the reading was measured and when the
+  app last checked. Nothing was removed: the source switch, Location, Refresh now, the alert toggle and Quit stay.
+- The chart has a labelled 100 line, and a reading with nothing either side of it is drawn as a dot rather than a
+  dashed line to nowhere.
+- The offline line was long enough to run past the card, and the menu was being rebuilt while it was open, which
+  left a clipped copy of that line at the bottom. Rows are now updated in place, and the message fits in two lines.
+- A check that never came back, because the Mac slept in the middle of it, blocked every later check and left
+  "Refreshing..." on screen. An old request is now treated as dead.
+- On wake, and while a check is failing, the app asks again straight away instead of waiting for the next half hour.
+- The download is one app for both Apple silicon and Intel, and open at login survives an update.
+- The update dialog lists the changes as bullets, scrolls when they are long, and no longer cuts a sentence off.
+
+## 1.3.6
+
+- The download is one app for both Apple silicon and Intel. `make-dmg.sh` always asked for both, but `build.sh`
+  ignored the request and built only for the Mac that ran it.
+- `make-dmg.sh` now refuses to package a DMG unless the app really carries both.
+- Open at login works again after an update. macOS ties a login item to the exact build, so a rebuilt app could be
+  refused with "Operation not permitted". The app now clears the old entry and asks again.
+- When macOS still refuses, the Settings window says what to change in Login Items instead of the raw error.
+- Ticking "Open at login" while running from the download or a disk image says why it cannot work there.
+- The update dialog lists the changes as bullets, scrolls when they are long, and no longer cuts a sentence off.
+
 ## 1.3.5
 
 - The reading sits on the ring's centre now, with the AQI label below it toward the gap, so the number looks centred

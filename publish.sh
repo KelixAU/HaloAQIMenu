@@ -1,12 +1,12 @@
 #!/bin/sh
-# Publishes this folder to github.com/KelixAU/HaloAQIMenu and tags v1.3.5, which makes GitHub build the DMG and
+# Publishes this folder to github.com/KelixAU/HaloAQIMenu and tags v1.4, which makes GitHub build the DMG and
 # publish the release. Works the first time and every time after: if the repository is already there, this version
 # is added on top of the published history, so the releases stay in one piece. Safe to run twice.
 set -e
 cd "$(dirname "$0")"
 REPO="KelixAU/HaloAQIMenu"
-TAG="v1.3.5"
-VERSION="1.3.5"
+TAG="v1.4"
+VERSION="1.4"
 DESC="A macOS menu-bar AQI app: a ring, a trend arrow, a 24-hour chart and air quality alerts. Reads IQAir or WAQI."
 
 need() { command -v "$1" >/dev/null 2>&1 || { echo "Missing $1. $2"; exit 1; }; }

@@ -58,21 +58,32 @@ check(Format.age(nil, now: now) == "time unknown", "age unknown")
 
 let fresh = IQAirReading(aqi: 175, mainPollutant: "PM2.5", observedAt: now.addingTimeInterval(-600), city: "A", state: "", country: "B")
 let old = IQAirReading(aqi: 175, mainPollutant: "PM2.5", observedAt: now.addingTimeInterval(-5 * 3600), city: "A", state: "", country: "B")
-check(Format.title(fresh, style: .dot, now: now) == "🔴 175", "dot title fresh")
-check(Format.title(old, style: .dot, now: now) == "⚪️ 175 old", "dot title stale says old")
-check(Format.title(nil, style: .lettersPlain, now: now) == "AQI –", "title none")
-check(Format.title(nil, style: .numberOnly, now: now) == "–", "title none, number only")
-check(Format.title(fresh, style: .lettersPlain, now: now) == "AQI 175", "letters title")
-check(Format.title(fresh, style: .lettersColour, now: now) == "AQI 175", "coloured letters title text")
+check(Format.title(fresh, style: .ringAQI, now: now) == "AQI 175", "ring + AQI title")
+check(Format.title(fresh, style: .plainAQI, now: now) == "AQI 175", "plain AQI title, no glyph")
+check(Format.title(fresh, style: .ringNumber, now: now) == "175", "ring + number drops the letters")
 check(Format.title(fresh, style: .numberOnly, now: now) == "175", "number only title")
 check(Format.title(old, style: .numberOnly, now: now) == "175 old", "number only stale")
-check(Format.title(old, style: .lettersPlain, now: now) == "AQI 175 old", "letters stale")
-check(Format.bar(fresh, style: .lettersColour, now: now).tint == .unhealthy, "coloured letters tint = band")
-check(Format.bar(old, style: .lettersColour, now: now).tint == nil, "stale reading is not tinted")
-check(Format.bar(fresh, style: .lettersPlain, now: now).tint == nil, "plain letters have no tint")
-check(DisplayStyle.standard == .lettersPlain, "default style is plain AQI lettering")
+check(Format.title(old, style: .ringAQI, now: now) == "AQI 175 old", "a stale reading says old")
+check(Format.title(nil, style: .plainAQI, now: now) == "AQI –", "no reading, AQI and a dash")
+check(Format.title(nil, style: .numberOnly, now: now) == "–", "no reading, number only")
+check(Format.bar(fresh, style: .ringAQI, now: now).glyph == .ring, "ring + AQI draws the ring")
+check(Format.bar(fresh, style: .ringNumber, now: now).glyph == .ring, "ring + number draws the ring")
+check(Format.bar(fresh, style: .gauge, now: now).glyph == .gauge, "open gauge draws the gauge")
+check(Format.bar(fresh, style: .dot, now: now).glyph == .dot, "dot + number draws the dot")
+check(Format.bar(fresh, style: .plainAQI, now: now).glyph == nil, "plain AQI draws no glyph")
+check(Format.bar(fresh, style: .numberOnly, now: now).glyph == nil, "number only draws no glyph")
+check(Format.bar(fresh, style: .numberOnly, now: now).tint == .unhealthy, "number only carries the band in the number")
+check(Format.bar(old, style: .numberOnly, now: now).tint == nil, "a stale number is never tinted")
+check(Format.bar(fresh, style: .ringAQI, now: now).tint == nil, "ring + AQI tints the ring, not the words")
+check(Format.title(fresh, style: .worstPollutant, now: now) == "PM2.5 175", "worst pollutant names the pollutant and keeps the number")
+check(Format.title(fresh, style: .numberTrend, now: now) == "175", "number + trend leaves room for the arrow")
+check(DisplayStyle.standard == .ringAQI, "default style is the ring and the AQI")
 check(DisplayStyle(rawValue: "bogus") == nil, "bad saved style rejected")
-check(DisplayStyle.allCases.count == 4, "four display styles")
+check(DisplayStyle(rawValue: "lettersPlain") == nil, "the old plain style name no longer resolves")
+check(DisplayStyle.allCases.count == 8, "eight display styles")
+check(DisplayStyle.allCases.first == .ringAQI, "the picker starts with the default")
+check(DisplayStyle.allCases.map { $0.label }.allSatisfy { !$0.isEmpty }, "every style has a name")
+check(Set(DisplayStyle.allCases.map { $0.rawValue }).count == 8, "every style has its own saved value")
 check(Band.good.rgb.0 != Band.hazardous.rgb.0, "band colours differ")
 
 // Typed place
@@ -471,6 +482,41 @@ check(parsedRelease?.dmgURL == "https://example.com/a.dmg", "the DMG asset is th
 check(parsedRelease?.pageURL.hasSuffix("/v1.3.2") == true, "the release page is kept for reading what changed")
 check(UpdateRelease.parse(Data("{\"message\":\"API rate limit exceeded\"}".utf8)) == nil, "an error body is not a release")
 check(UpdateRelease.parse(Data("{\"tag_name\":\"v1.3.2\",\"html_url\":\"u\",\"assets\":[]}".utf8))?.dmgURL == nil, "a release with no DMG still parses, with no download")
+
+// The update dialog shows the changes only: bullets, each joined back onto one line, and nothing else.
+let releaseNotes = """
+Halo AQI 1.3.6.
+
+- The download is one app for both Apple silicon and Intel. Before this it was Apple
+  silicon only, though the README promised both.
+- Open at login works after an update. macOS refused it with "Operation not permitted".
+- The update dialog lists the changes properly: no cut-off sentence, no broken lines.
+
+What the app is and what it does is in the README.
+"""
+let changeLines = UpdateRelease.changes(in: releaseNotes)
+check(changeLines.count == 3, "three changes, and the heading and closing paragraph are dropped")
+check(changeLines.first?.hasPrefix("The download is one app") == true, "a change starts at the bullet's words")
+check(changeLines.first?.contains("Before this it was Apple silicon only") == true,
+      "a hard-wrapped line is joined back onto its change")
+check(!changeLines.joined().contains("\n"), "no line break survives inside a change")
+check(UpdateRelease.changes(in: "Just a paragraph.").isEmpty, "prose with no bullets gives no changes")
+check(UpdateRelease.changes(in: "* one\n* two").count == 2, "star bullets count as changes too")
+check(UpdateRelease.changes(in: "- **Bold** start").first == "Bold start", "bold markers are dropped")
+check(UpdateRelease.changes(in: "- one\n\ntwo").count == 1, "a blank line ends a change rather than joining it")
+
+let longBody = String(repeating: "- a change that goes on and on. ", count: 40)
+let longJSON = Data("{\"tag_name\":\"v9.9.9\",\"html_url\":\"u\",\"assets\":[],\"body\":\"\(longBody)\"}".utf8)
+check((UpdateRelease.parse(longJSON)?.notes.count ?? 0) > 600, "a long release body is not cut at 600 characters")
+
+// A failed request is said in a line that fits the card, not in the system's own long sentence.
+let offline = NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet, userInfo: nil)
+check(Format.networkText(offline, provider: .iqair) == "Can't reach IQAir. This Mac is offline.",
+      "an offline request names the provider and the reason")
+let timedOut = NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut, userInfo: nil)
+check(Format.networkText(timedOut, provider: .waqi) == "WAQI didn't answer in time.", "a timeout says so")
+let odd = NSError(domain: "com.example", code: 42, userInfo: nil)
+check(Format.networkText(odd, provider: .waqi).hasPrefix("Network problem: "), "anything else keeps the generic wording")
 
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

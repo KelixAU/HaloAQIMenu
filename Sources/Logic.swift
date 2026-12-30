@@ -353,23 +353,36 @@ enum Format {
         return "\(h / 24) d ago"
     }
 
-    /// Menu bar text in parts, so the app can tint the prefix. The AQI number is in every style.
+    /// What the menu bar shows: the words, the band colour to draw them in, and the glyph drawn before them.
     /// A reading 4 h or older is never tinted and gets "old", so a stale number is never shown as current.
-    static func bar(_ r: Reading?, style: DisplayStyle, now: Date = Date()) -> (prefix: String, body: String, tint: Band?) {
-        guard let r = r else { return (style == .numberOnly ? "" : "AQI ", "–", nil) }
+    static func bar(_ r: Reading?, style: DisplayStyle, now: Date = Date()) -> BarTitle {
+        let glyph = style.glyph
+        guard let r = r else {
+            let words = style == .ringNumber || style == .gauge || style == .numberOnly || style == .numberTrend ? "" : "AQI "
+            return BarTitle(text: words + "–", tint: nil, glyph: glyph)
+        }
         let stale = r.freshness(now: now) == .stale
-        let body = stale ? "\(r.aqi) old" : "\(r.aqi)"
+        let number = stale ? "\(r.aqi) old" : "\(r.aqi)"
+        let band: Band? = stale ? nil : r.band
         switch style {
-        case .lettersPlain: return ("AQI ", body, nil)
-        case .lettersColour: return ("AQI ", body, stale ? nil : r.band)
-        case .dot: return (stale ? "⚪️ " : r.band.dot + " ", body, nil)
-        case .numberOnly: return ("", body, nil)
+        case .ringAQI, .plainAQI:
+            return BarTitle(text: "AQI " + number, tint: nil, glyph: glyph)
+        case .ringNumber, .gauge, .dot:
+            return BarTitle(text: number, tint: nil, glyph: glyph)
+        case .numberOnly:
+            // No glyph and no words, so the number itself has to carry the band.
+            return BarTitle(text: number, tint: band, glyph: nil)
+        case .numberTrend:
+            // The arrow is added by the app, from this Mac's own log: the number alone cannot know the direction.
+            return BarTitle(text: number, tint: nil, glyph: nil)
+        case .worstPollutant:
+            let code = r.mainPollutant.map { Pollutant.symbol($0) } ?? ""
+            return BarTitle(text: (code.isEmpty ? "AQI" : code) + " " + number, tint: nil, glyph: nil)
         }
     }
 
     static func title(_ r: Reading?, style: DisplayStyle, now: Date = Date()) -> String {
-        let b = bar(r, style: style, now: now)
-        return b.prefix + b.body
+        bar(r, style: style, now: now).text
     }
 
     /// Note shown under a typed place: how far IQAir's nearest city is from the place that was typed.
@@ -389,6 +402,25 @@ enum Format {
             : "WAQI's nearest station is about \(Int(km.rounded())) km away, so this is not your exact area."
     }
 
+    /// macOS's own sentence for a failed request ("The Internet connection appears to be offline") is long and says
+    /// nothing about what the app was doing. These are the same failures in a line that fits the card.
+    static func networkText(_ error: Error, provider: Provider) -> String {
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain {
+            switch ns.code {
+            case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost:
+                return "Can't reach \(provider.name). This Mac is offline."
+            case NSURLErrorTimedOut:
+                return "\(provider.name) didn't answer in time."
+            case NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorDNSLookupFailed:
+                return "Can't reach \(provider.name)."
+            default:
+                break
+            }
+        }
+        return "Network problem: \(ns.localizedDescription)"
+    }
+
     /// "Measured 08:00 (25 min ago)" in the Mac's own time zone. The provider's timestamp, not the time of the app's request.
     static func measured(_ t: Date?, now: Date = Date(), timeZone: TimeZone = .current) -> String {
         guard let t = t else { return "Measured: time not given by the provider" }
@@ -400,17 +432,41 @@ enum Format {
     }
 }
 
+/// What the menu bar shows. The order here is the order of the picker in Settings.
 enum DisplayStyle: String, CaseIterable {
-    case lettersPlain, lettersColour, dot, numberOnly
-    static let standard = DisplayStyle.lettersPlain
+    case ringAQI, plainAQI, ringNumber, gauge, dot, numberOnly, numberTrend, worstPollutant
+    static let standard = DisplayStyle.ringAQI
     var label: String {
         switch self {
-        case .lettersPlain: return "AQI lettering + number"
-        case .lettersColour: return "AQI lettering in band colour + number"
-        case .dot: return "Colour dot + number"
+        case .ringAQI: return "Ring + AQI"
+        case .plainAQI: return "Plain AQI + number"
+        case .ringNumber: return "Ring + number"
+        case .gauge: return "Open gauge + number"
+        case .dot: return "Dot + number"
         case .numberOnly: return "Number only"
+        case .numberTrend: return "Number + trend"
+        case .worstPollutant: return "Worst pollutant"
         }
     }
+    /// The mark drawn before the words. The ring is the app's own halo; the gauge opens wider; the dot is solid.
+    var glyph: BarGlyph? {
+        switch self {
+        case .ringAQI, .ringNumber: return .ring
+        case .gauge: return .gauge
+        case .dot: return .dot
+        case .plainAQI, .numberOnly, .numberTrend, .worstPollutant: return nil
+        }
+    }
+}
+
+/// A mark the menu bar draws before its words. Drawn rather than typed, so it carries the band colour at any size.
+enum BarGlyph: Equatable { case ring, gauge, dot }
+
+/// The menu bar's title in parts: the words, the colour to draw them in, and the glyph that goes before them.
+struct BarTitle: Equatable {
+    var text: String
+    var tint: Band?
+    var glyph: BarGlyph?
 }
 
 /// A place the user typed, as resolved by Apple's geocoder (name shown to the user) with its coordinates.
@@ -567,7 +623,43 @@ struct UpdateRelease: Equatable {
         }
         let body = (root["body"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return UpdateRelease(version: version, pageURL: page, dmgURL: dmg,
-                             notes: String(body.prefix(600)))
+                             notes: String(body.prefix(4000)))
+    }
+
+    /// The changes out of a release body, for the update alert. A release body is hard-wrapped for the release page
+    /// and carries a heading and a paragraph about the app; a dialog wants the changes alone, each on one line, so a
+    /// wrapped line is joined back onto the change above it and everything that is not a change is dropped.
+    var changes: [String] { UpdateRelease.changes(in: notes) }
+
+    static func changes(in body: String) -> [String] {
+        var out: [String] = []
+        var open: String?
+        func close() {
+            if let line = open, !line.isEmpty { out.append(line) }
+            open = nil
+        }
+        for raw in body.components(separatedBy: .newlines) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty { close(); continue }
+            // A heading or a quote is not a change, and it ends the change above it.
+            if line.hasPrefix("#") || line.hasPrefix(">") { close(); continue }
+            let bullet = line == "-" || line == "*" || line.hasPrefix("- ") || line.hasPrefix("* ")
+                || line.hasPrefix("\u{2022} ")
+            if bullet {
+                close()
+                let cut = line.count > 1 ? 2 : 1
+                open = String(line.dropFirst(cut)).trimmingCharacters(in: .whitespaces)
+                continue
+            }
+            // Anything else belongs to the change above it: that is where the hard wrap was.
+            if var text = open {
+                text += " " + line
+                open = text
+            }
+        }
+        close()
+        // The release page carries bold markers; a dialog shows the words without them.
+        return out.map { $0.replacingOccurrences(of: "**", with: "") }
     }
 }
 

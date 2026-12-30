@@ -444,6 +444,21 @@ final class SparkView: NSView {
         NSColor.secondaryLabelColor.withAlphaComponent(0.3).setStroke()
         rule.stroke()
 
+        // 100 is where the air stops being moderate. The line is the same on every chart, so a number has something
+        // to sit against without having to read the axis.
+        if 100 >= lo && 100 <= hi {
+            let hundred = NSBezierPath()
+            hundred.move(to: NSPoint(x: 0, y: py(100)))
+            hundred.line(to: NSPoint(x: w, y: py(100)))
+            hundred.lineWidth = 1
+            NSColor.secondaryLabelColor.withAlphaComponent(0.16).setStroke()
+            hundred.stroke()
+            ("100" as NSString).draw(at: NSPoint(x: 1, y: py(100) + 1), withAttributes: [
+                .font: NSFont.systemFont(ofSize: 9),
+                .foregroundColor: NSColor.secondaryLabelColor.withAlphaComponent(0.55),
+            ])
+        }
+
         var i = 0
         while i + 1 < samples.count {
             let a = samples[i], b = samples[i + 1]
@@ -470,6 +485,16 @@ final class SparkView: NSView {
                 }
             }
             i += 1
+        }
+
+        // A reading with nothing either side of it gets a dot of its own. A dashed line to nowhere reads as a fault,
+        // and with a Mac that was off, two readings hours apart are exactly what the log holds.
+        for (i, sample) in samples.enumerated() {
+            let alone = (i == 0 || dottedBefore[i]) && (i == samples.count - 1 || dottedBefore[i + 1])
+            guard alone else { continue }
+            let mark = NSBezierPath(ovalIn: NSRect(x: px(sample.t) - 2, y: py(sample.aqi) - 2, width: 4, height: 4))
+            Band(aqi: sample.aqi).color(dark: dark).setFill()
+            mark.fill()
         }
 
         let last = samples[samples.count - 1]
@@ -742,12 +767,26 @@ final class HeaderView: NSView {
         band = r.band
         ring.aqi = r.aqi
         ring.band = r.band
-        place.stringValue = r.placeText.isEmpty ? fallbackPlace : r.placeText
-        place.font = HeaderView.fitPlace(place.stringValue)
+        // One line: the station, then how far it is, in a quieter weight. The distance used to be a field of its
+        // own beside the band, which split one fact across two places.
+        let name = r.placeText.isEmpty ? fallbackPlace : r.placeText
+        let km = Format.distanceShort(distanceKm)
+        let nameFont = HeaderView.fitPlace(name, room: HeaderView.viewWidth - 104 - HeaderView.room(for: km))
+        // The field is one line tall, so the paragraph style has to keep the name on one line: an attributed
+        // string brings its own paragraph style, and without this the name would wrap instead of truncating.
+        let para = NSMutableParagraphStyle()
+        para.lineBreakMode = .byTruncatingTail
+        let line = NSMutableAttributedString(string: name, attributes: [
+            .font: nameFont, .foregroundColor: NSColor.labelColor, .paragraphStyle: para])
+        if let km = km {
+            line.append(NSAttributedString(string: "  · " + km, attributes: [
+                .font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]))
+        }
+        place.attributedStringValue = line
         applyBandColour()
         badge.arrow = log.arrow(key)
-        distance.stringValue = Format.distanceShort(distanceKm) ?? ""
-        distance.isHidden = distance.stringValue.isEmpty
+        distance.stringValue = ""
+        distance.isHidden = true
         update(log: log, key: key, range: range, threshold: threshold, now: now)
         needsLayout = true
     }
@@ -784,15 +823,21 @@ final class HeaderView: NSView {
 
     /// The place name stays on one line. The country is already short, and if the whole name is still
     /// wider than the header the font steps down a little rather than cutting the name off.
-    private static func fitPlace(_ text: String) -> NSFont {
-        let width = HeaderView.viewWidth - 104
+    private static func fitPlace(_ text: String, room: CGFloat) -> NSFont {
         var size: CGFloat = 13.5
         while size > 10.5 {
             let f = NSFont.systemFont(ofSize: size, weight: .semibold)
-            if (text as NSString).size(withAttributes: [.font: f]).width <= width { return f }
+            if (text as NSString).size(withAttributes: [.font: f]).width <= room { return f }
             size -= 0.5
         }
         return NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+    }
+
+    /// How much of the line the distance needs, so the name is fitted to what is left rather than to the whole width.
+    private static func room(for distance: String?) -> CGFloat {
+        guard let distance = distance else { return 0 }
+        return ceil((("  · " + distance) as NSString).size(withAttributes: [
+            .font: NSFont.systemFont(ofSize: 11)]).width) + 2
     }
 
     @objc private func rangeChanged() {
@@ -999,6 +1044,55 @@ struct SourceStatus {
     var inFlight = false
 }
 
+// MARK: The change list in the update alert
+
+/// macOS cuts an alert's own text off once it is tall enough, which is where "What the app is and w" came from, and
+/// an alert has nowhere to scroll. So the changes go in a scroll view of their own: a bullet, and the words beside
+/// it wrapped to the width and hanging under themselves instead of running back to the margin.
+enum UpdateNotes {
+    static let width: CGFloat = 384
+    static let height: CGFloat = 172
+
+    static func scroll(_ changes: [String]) -> NSScrollView {
+        let style = NSMutableParagraphStyle()
+        style.firstLineHeadIndent = 0
+        style.headIndent = 14
+        style.tabStops = [NSTextTab(textAlignment: .left, location: 14)]
+        style.paragraphSpacing = 7
+        style.lineBreakMode = .byWordWrapping
+
+        let text = NSMutableAttributedString()
+        for (i, change) in changes.enumerated() {
+            if i > 0 { text.append(NSAttributedString(string: "\n")) }
+            text.append(NSAttributedString(string: "\u{2022}\t" + change, attributes: [
+                .font: NSFont.systemFont(ofSize: 12),
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: style,
+            ]))
+        }
+
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        view.isEditable = false
+        view.isSelectable = true
+        view.drawsBackground = false
+        view.textContainerInset = NSSize(width: 0, height: 2)
+        view.isVerticallyResizable = true
+        view.isHorizontallyResizable = false
+        view.autoresizingMask = [.width]
+        view.textContainer?.widthTracksTextView = true
+        view.textContainer?.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+        view.textStorage?.setAttributedString(text)
+
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        scroll.documentView = view
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        return scroll
+    }
+}
+
 // MARK: App
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -1020,6 +1114,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastError: ProviderError?
     private var lastAttempt: Date?
     private var inFlight = false
+    private var requestStartedAt: Date?     // so a request that never comes back cannot block every later check
+    private weak var refreshRowButton: NSButton?
+    private weak var errorField: NSTextField?
     private var menuOpen = false
     private weak var hoveredRow: MenuRowView?
     private var keyMonitor: Any?
@@ -1087,17 +1184,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // Note what macOS has agreed to, so a rename or a move can be put back later.
             UserDefaults.standard.set(true, forKey: "loginWanted")
             UserDefaults.standard.set(here, forKey: "loginPath")
+            UserDefaults.standard.removeObject(forKey: "loginRepairFailed")
             return
         }
         let wanted = UserDefaults.standard.bool(forKey: "loginWanted")
         let recorded = UserDefaults.standard.string(forKey: "loginPath") ?? ""
         let lost = (st == .notRegistered || st == .notFound)
         guard wanted, !recorded.isEmpty, recorded != here, lost else { return }
-        try? SMAppService.mainApp.register()
+        // Nowhere macOS will accept a login item from. The General pane explains that; asking here would only fail.
+        guard loginBlocker() == nil else { return }
+        try? setLoginItem(true)
         let after = SMAppService.mainApp.status
         if after == .enabled || after == .requiresApproval {
             UserDefaults.standard.set(here, forKey: "loginPath")
+            UserDefaults.standard.removeObject(forKey: "loginRepairFailed")
+        } else {
+            // Left for the General pane to explain, rather than failing here in silence.
+            UserDefaults.standard.set(true, forKey: "loginRepairFailed")
         }
+    }
+
+    /// macOS keys a login item to the app's code identity as well as its bundle id, and an ad-hoc signature's
+    /// identity is a hash of that exact build. So an update that replaces the app, or a version that renamed it,
+    /// leaves a record behind that the new copy does not match, and the next ask is refused with "Operation not
+    /// permitted". Withdrawing whatever macOS still holds and asking once more is usually enough to clear it.
+    func setLoginItem(_ on: Bool) throws {
+        guard #available(macOS 13.0, *) else { return }
+        if !on {
+            try SMAppService.mainApp.unregister()
+            return
+        }
+        do {
+            try SMAppService.mainApp.register()
+        } catch {
+            try? SMAppService.mainApp.unregister()
+            try SMAppService.mainApp.register()
+        }
+    }
+
+    /// The two places macOS will not start an app at login from, and its own error names neither: a temporary copy
+    /// it made because the app was opened from the download, and a disk image. Both are worth a sentence first.
+    func loginBlocker() -> String? {
+        let path = Bundle.main.bundlePath
+        if path.contains("/AppTranslocation/") {
+            return "macOS is running Halo AQI from a temporary copy, because it was opened from the download. "
+                + "Drag Halo AQI to Applications, open it from there, and tick this box again."
+        }
+        let url = URL(fileURLWithPath: path)
+        if (try? url.resourceValues(forKeys: [.volumeIsReadOnlyKey]))?.volumeIsReadOnly == true {
+            return "Halo AQI is running from a disk image. Drag it to Applications, open it from there, and tick this box again."
+        }
+        return nil
+    }
+
+    /// The error macOS gives here is "Operation not permitted", which names nothing and suggests nothing. A refused
+    /// login item is nearly always a record left by an older copy, so say that, and where to clear it.
+    func loginErrorText(_ error: Error) -> String {
+        let ns = error as NSError
+        if ns.domain == NSPOSIXErrorDomain && ns.code == Int(EPERM) {
+            return "macOS refused, because an entry for an older copy of Halo AQI is still there. "
+                + "Open System Settings > General > Login Items, remove Halo AQI there, then tick this box again."
+        }
+        return "Couldn't change it: \(ns.localizedDescription)"
     }
 
     /// Until 1.3.4 the app was HaloAQIMenu.app. An update installs into the folder the old app was running from, so
@@ -1174,13 +1322,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func didWake() {
-        refresh(force: false)
-        refreshOthers(force: false)
+        // The Mac may have slept through a request, and the reading is older than the clock says. Ask now.
+        inFlight = false
+        requestStartedAt = nil
+        lastAttempt = nil
+        refresh(force: true)
+        refreshOthers(force: true)
     }
 
     private func tick() {
         if !menuOpen { rebuildMenu() }
-        refresh(force: false)        // throttled: at most one call every 30 minutes on this path
+        // While the last attempt failed, try every minute instead of every half hour. That is how the app finds its
+        // own way back when the connection returns or the Mac comes out of sleep, without him clicking anything.
+        refresh(force: lastError != nil)
         refreshOthers(force: false)  // the other provider, if it has a key, on the same cycle
     }
 
@@ -1363,11 +1517,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             rebuildMenu()
             return
         }
-        if inFlight { return }
+        if inFlight {
+            // A request that never came back, because the Mac slept in the middle of it, would otherwise block
+            // every later check for good: the row would sit on "Refreshing..." until the app was restarted.
+            if let started = requestStartedAt, Date().timeIntervalSince(started) > 60 {
+                inFlight = false
+            } else {
+                return
+            }
+        }
         let now = Date()
         if let last = lastAttempt, now.timeIntervalSince(last) < (force ? 20 : 30 * 60) { return }
         lastAttempt = now
         inFlight = true
+        requestStartedAt = now
         let gen = generation
         if mode == .device {
             locator.request { [weak self] coord in
@@ -1412,7 +1575,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.lastAnswerAt = Date()
                 self.lastAnswerOK = false
                 if let error = error {
-                    self.lastError = .other("Network problem: \(error.localizedDescription)")
+                    self.lastError = .other(Format.networkText(error, provider: p))
                 } else if let data = data {
                     do {
                         self.reading = try (p == .iqair ? IQAirParser.parse(data) : WAQIParser.parse(data))
@@ -1430,7 +1593,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         self.lastError = .other(error.localizedDescription)
                     }
                 }
-                self.rebuildMenu()
+                self.refreshMenu()
                 self.finishRefreshFeedback(ok: self.lastAnswerOK)
             }
         }.resume()
@@ -1562,6 +1725,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         view.onHover = paint
         button.target = self
         button.action = sel
+        if sel == #selector(refreshNow) { refreshRowButton = button }
         if !key.isEmpty { button.toolTip = "\(title)   \(shortcutLabel(key))" }
         view.addSubview(button)
 
@@ -1604,6 +1768,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             headerView = head
         }
 
+        if let r = reading, r.provider == p {
+            menu.addItem(timeLineRow(p, r, now))
+            if r.freshness(now: now) == .stale {
+                menu.addItem(row("", "This reading is old. \(p.name) hasn't updated, or the Mac is offline."))
+            }
+        }
+        if let e = lastError { menu.addItem(errorRowItem("⚠︎ " + e.message(p))) }
+        if let r = reading, r.provider == p {
+            if let item = pollutantItem(r) { menu.addItem(item) }
+        } else if lastError == nil {
+            menu.addItem(row("", inFlight ? "Loading…" : "No reading yet", quiet: true))
+        }
         menu.addItem(sourceRow())
         let missingKeys = Provider.allCases.filter { !hasKey($0) }
         if !missingKeys.isEmpty {
@@ -1613,17 +1789,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 : "No key saved yet. Add one for \(names) in Settings."
             menu.addItem(row("", text, quiet: true))
         }
-
-        if let r = reading, r.provider == p {
-            if let item = pollutantItem(r) { menu.addItem(item) }
-            menu.addItem(row("Measured", Format.measuredValue(r.observedAt, now: now)))
-            if r.freshness(now: now) == .stale {
-                menu.addItem(row("", "This reading is old. \(p.name) hasn't updated, or the Mac is offline."))
-            }
-        } else if lastError == nil {
-            menu.addItem(row("", inFlight ? "Loading…" : "No reading yet", quiet: true))
-        }
-        if let e = lastError { menu.addItem(row("", "⚠︎ " + e.message(p))) }
         if let r = reading, r.provider == p {
             // The header already names the city or station, so the row says only how the point was picked.
             menu.addItem(row("Location", locationKind.label(place: placeUsed?.name)))
@@ -1637,7 +1802,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if !agencies.isEmpty { menu.addItem(row("Station", agencies.joined(separator: "; "))) }
             }
         }
-        menu.addItem(sourceCreditRow(p))
 
         menu.addItem(.separator())
         if let update = availableUpdate {
@@ -1647,9 +1811,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(alertRowItem())
         action(menu, "Settings…", #selector(openSettings), key: ",", symbol: "gearshape")
         menu.addItem(.separator())
-        if let t = lastAnswerAt {
-            let when = "Last check: \(Format.age(t, now: now))"
-            menu.addItem(row("", lastAnswerOK ? "\(when) · every 30 min" : "\(when) · failed, see above", quiet: true))
+        if lastAnswerAt != nil {
+            menu.addItem(row("", lastAnswerOK ? "Checks every 30 min" : "Checks every 30 min · the last one failed",
+                             quiet: true))
         }
         if let line = backgroundLine(now) { menu.addItem(row("", line, quiet: true)) }
         action(menu, "Quit", #selector(NSApplication.terminate(_:)), key: "q", symbol: "power", target: NSApp)
@@ -1701,7 +1865,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func refreshNow() {
         guard !inFlight else { return }
         refreshFeedback = "Refreshing…"
-        rebuildMenu()
+        refreshMenu()
         refresh(force: true)
         // A refresh that returns early (it refuses a second check within 20 seconds) still has to clear the row.
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
@@ -1715,11 +1879,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func finishRefreshFeedback(ok: Bool) {
         guard refreshFeedback == "Refreshing…" else { return }
         refreshFeedback = ok ? "Updated" : "Couldn't refresh"
-        rebuildMenu()
+        refreshMenu()
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             guard let self = self, self.refreshFeedback != "Refreshing…" else { return }
             self.refreshFeedback = nil
-            self.rebuildMenu()
+            self.refreshMenu()
+        }
+    }
+
+    /// Rows change in two places: a fetch landing, and the refresh row answering. While the menu is open the rows
+    /// are updated where they stand, because emptying and refilling a menu mid-track leaves the old row views behind
+    /// in the menu's window. That is what drew a clipped copy of the error line at the bottom of the card.
+    private func refreshMenu() {
+        if menuOpen {
+            updateMenuInPlace()
+        } else {
+            rebuildMenu()
+        }
+    }
+
+    private func updateMenuInPlace() {
+        if let head = headerView, let r = reading, r.provider == provider {
+            head.update(log: trend, key: AppDelegate.key(for: r), range: trendRange,
+                        threshold: alertThreshold, now: Date())
+        }
+        if let button = refreshRowButton {
+            button.attributedTitle = NSAttributedString(
+                string: refreshFeedback ?? "Refresh now",
+                attributes: [.font: NSFont.menuFont(ofSize: 0), .foregroundColor: NSColor.labelColor])
+        }
+        if let field = errorField {
+            field.stringValue = lastError.map { "⚠︎ " + $0.message(provider) } ?? ""
         }
     }
 
@@ -1779,7 +1969,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let alert = NSAlert()
         if let u = availableUpdate {
             alert.messageText = "Halo AQI \(u.version) is available"
-            alert.informativeText = u.notes.isEmpty ? "You are on \(currentVersion)." : u.notes
+            // The changes, not the whole release page: the body is hard-wrapped for the page and carries a heading
+            // and a paragraph about the app, none of which belongs in a dialog. An alert's own text is cut off once
+            // it is tall enough, so the list lives in a scroll view where a long release can be read to the end.
+            let changes = u.changes
+            alert.informativeText = changes.isEmpty
+                ? (u.notes.isEmpty ? "You are on \(currentVersion)." : u.notes)
+                : "You are on \(currentVersion)."
+            if !changes.isEmpty { alert.accessoryView = UpdateNotes.scroll(changes) }
             alert.addButton(withTitle: "Download and install")
             alert.addButton(withTitle: "Later")
             if alert.runModal() == .alertFirstButtonReturn { downloadUpdate() }
@@ -2066,63 +2263,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// The Source row: the provider's attribution, and the whole row opens the site behind the reading so
     /// it can be checked there. The text wraps as before, so a long attribution is never cut off.
-    private func sourceCreditRow(_ p: Provider) -> NSMenuItem {
-        let text = p == .iqair ? "IQAir (iqair.com)" : "World Air Quality Index Project"
-        let valueX = AppDelegate.leftInset + AppDelegate.labelWidth + AppDelegate.columnGap
-        let valueWidth = AppDelegate.rightEdge - valueX - 16
-        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13)]
-        let box = (text as NSString).boundingRect(with: NSSize(width: valueWidth - 4, height: 2000),
-                                                  options: [.usesLineFragmentOrigin, .usesFontLeading],
-                                                  attributes: attrs)
-        let valueHeight = max(15, ceil(box.height) + 1)
-        let height = valueHeight + 8
+    /// One quiet line under the chart: when the reading was measured, when the app last checked, and the source
+    /// credited once as the link that opens its site. This is what replaced the old "Measured" row and "Source" row,
+    /// which between them said the same two things twice.
+    private func timeLineRow(_ p: Provider, _ r: Reading, _ now: Date) -> NSMenuItem {
+        let height: CGFloat = 20
         let view = MenuRowView(frame: NSRect(x: 0, y: 0,
-                                            width: AppDelegate.leftInset + AppDelegate.contentWidth + 12,
-                                            height: height))
+                                            width: AppDelegate.leftInset + AppDelegate.contentWidth + 12, height: height))
+        var parts: [String] = []
+        if let t = r.observedAt { parts.append(Format.clock(t)) }
+        if let t = lastAnswerAt { parts.append("updated \(Format.age(t, now: now))") }
+        let left = NSTextField(labelWithString: parts.joined(separator: " · "))
+        left.font = NSFont.systemFont(ofSize: 11)
+        left.textColor = .secondaryLabelColor
+        left.lineBreakMode = .byTruncatingTail
+        left.frame = NSRect(x: AppDelegate.leftInset - AppDelegate.textInset, y: 2, width: 236, height: 15)
+        view.addSubview(left)
 
-        let label = NSTextField(labelWithString: "Source")
-        label.font = NSFont.systemFont(ofSize: 11)
-        label.textColor = .secondaryLabelColor
-        label.frame = NSRect(x: AppDelegate.leftInset - AppDelegate.textInset, y: height - 3 - 15,
-                             width: AppDelegate.labelWidth, height: 15)
-        view.addSubview(label)
-
-        let value = NSTextField(wrappingLabelWithString: text)
-        value.font = NSFont.systemFont(ofSize: 13)
-        value.textColor = .labelColor
-        view.onHover = { over in
-            value.textColor = over ? .selectedMenuItemTextColor : .labelColor
-        }
-        value.frame = NSRect(x: valueX - AppDelegate.textInset, y: height - 4 - valueHeight,
-                             width: valueWidth, height: valueHeight)
-        view.addSubview(value)
-
-        let chevron = NSImageView(frame: NSRect(x: AppDelegate.rightEdge - 11,
-                                               y: height - 4 - 13, width: 11, height: 13))
-        if let image = NSImage(systemSymbolName: "arrow.up.forward", accessibilityDescription: "Open the site") {
-            let config = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
-            chevron.image = image.withSymbolConfiguration(config)
-            chevron.contentTintColor = .tertiaryLabelColor
-        }
-        view.addSubview(chevron)
-
-        let hit = NSButton(frame: NSRect(x: 0, y: 0, width: view.frame.width, height: height))
-        hit.isBordered = false
-        hit.bezelStyle = .inline
-        hit.focusRingType = .none
-        hit.title = ""
-        hit.target = self
-        hit.action = #selector(openSourceSite)
-        hit.toolTip = p == .iqair ? "Open iqair.com" : "Open the source site"
-        view.addSubview(hit)
+        let font = NSFont.systemFont(ofSize: 11)
+        let title = p.name + "  ↗"
+        let w = ceil((title as NSString).size(withAttributes: [.font: font]).width) + 2
+        let link = NSButton(frame: NSRect(x: AppDelegate.rightEdge - w, y: 0, width: w, height: height))
+        link.isBordered = false
+        link.bezelStyle = .inline
+        link.focusRingType = .none
+        link.alignment = .right
+        link.attributedTitle = NSAttributedString(string: title, attributes: [
+            .font: font, .foregroundColor: NSColor.secondaryLabelColor])
+        link.target = self
+        link.action = #selector(openSourceSite)
+        link.toolTip = "Open \(p.longName)"
+        view.addSubview(link)
 
         let item = NSMenuItem()
         item.view = view
-        item.isEnabled = true      // enabled so the click target inside it receives the click
+        item.isEnabled = true      // enabled so the link inside it receives the click
         item.target = nil
         item.action = nil
         return item
     }
+
+    /// The one line that can change while the menu is open, so it is kept and rewritten rather than rebuilt.
+    private func errorRowItem(_ text: String) -> NSMenuItem {
+        let item = row("", text)
+        errorField = item.view?.subviews.compactMap { $0 as? NSTextField }.last
+        return item
+    }
+
 
     /// The alert row: a real checkbox, so it is visibly on or off rather than a tick that disappears when
     /// it is off, and a label that opens Settings on the AQI Alert tab for the numbers.
@@ -2218,6 +2405,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The pollutants as tiles, one per pollutant, each in its own band colour with the main pollutant
     /// outlined. Nothing is invented: a tile appears only for a pollutant the provider actually sent, so
     /// IQAir's free plan shows one tile and a provider with nothing to show gets no block at all.
+    /// The pollutants as quiet figures: a small grey name over a plain number, and only the main one in the band
+    /// colour. Six fit across, so a six-pollutant reading stays on one line; a seventh takes a second line.
     private func pollutantItem(_ r: Reading) -> NSMenuItem? {
         var entries: [(code: String, aqi: Int, main: Bool)] = []
         if let main = r.mainPollutant { entries.append((main, r.aqi, true)) }
@@ -2228,34 +2417,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         guard !entries.isEmpty else { return nil }
 
-        // Six tiles fit across the menu, so a six-pollutant reading stays on one line: wrapping at five left
-        // a wide empty strip beside a half-filled second row. Only a count past six takes a second row.
-        let gap: CGFloat = 8
-        let rows = (entries.count + 5) / 6
-        let perRow = (entries.count + rows - 1) / rows
+        let perRow = min(6, entries.count)
+        let rows = (entries.count + perRow - 1) / perRow
         let avail = AppDelegate.rightEdge - AppDelegate.leftInset
-
-        /// Tile width and column step for a row of `count` tiles. A full row ends exactly on the right edge
-        /// the chart uses: the tiles squeeze to fit, and the point or two that rounding leaves goes into the
-        /// gaps. A short row (one to three pollutants) keeps square tiles and opens the gaps, but only so far,
-        /// so two squares sit together instead of drifting to opposite edges.
-        func rowLayout(_ count: Int) -> (width: CGFloat, step: CGFloat) {
-            guard count > 0 else { return (0, 0) }
-            let natural = (avail - gap * CGFloat(count - 1)) / CGFloat(count)
-            let width = max(44, min(76, floor(natural)))
-            let step = count > 1 ? min((avail - width) / CGFloat(count - 1), width + 16) : 0
-            return (width, step)
-        }
-        let tileH: CGFloat = 52, rowGap: CGFloat = 8
-        let capH: CGFloat = 15
-        let height = capH + 8 + CGFloat(rows) * tileH + CGFloat(rows - 1) * rowGap + 12
+        let step = avail / CGFloat(perRow)
+        let capH: CGFloat = 14, lineH: CGFloat = 34
+        let height = capH + 6 + CGFloat(rows) * lineH + 10
         let view = NSView(frame: NSRect(x: 0, y: 0,
                                        width: AppDelegate.leftInset + AppDelegate.contentWidth + 12,
                                        height: height))
 
-        let cap = NSTextField(labelWithString: "Pollutants")
-        cap.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
-        cap.textColor = .secondaryLabelColor
+        let cap = NSTextField(labelWithString: "POLLUTANTS")
+        cap.font = NSFont.systemFont(ofSize: 10, weight: .semibold)
+        cap.textColor = .tertiaryLabelColor
         cap.frame = NSRect(x: AppDelegate.leftInset - AppDelegate.textInset, y: height - 3 - capH,
                            width: 200, height: capH)
         view.addSubview(cap)
@@ -2263,80 +2437,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let dark = Band.isDark(view.effectiveAppearance)
         for (i, e) in entries.enumerated() {
             let row = i / perRow, col = i % perRow
-            let box = rowLayout(min(perRow, entries.count - row * perRow))
-            let x = AppDelegate.leftInset + (CGFloat(col) * box.step).rounded()
-            let y = height - 4 - capH - 8 - CGFloat(row + 1) * tileH - CGFloat(row) * rowGap
-            let tileBand = Band(aqi: e.aqi)
-            let colour = tileBand.color(dark: dark)
+            let x = AppDelegate.leftInset + (CGFloat(col) * step).rounded()
+            let y = height - 4 - capH - 6 - CGFloat(row + 1) * lineH
 
-            let tile = NSView(frame: NSRect(x: x, y: y, width: box.width, height: tileH))
-            tile.wantsLayer = true
-            tile.layer?.cornerRadius = 10
-            tile.layer?.masksToBounds = true
-            if e.main {
-                tile.layer?.borderWidth = 1.5
-                tile.layer?.borderColor = colour.cgColor
-            }
-
-            // No material of the tile's own: the tile sits on the menu's own frost, so the desktop shows
-            // through it exactly as it shows through the panel. A second menu material here was what made
-            // the squares look solid next to the see-through panel around them.
-
-            let tint = NSView(frame: NSRect(x: 0, y: 0, width: box.width, height: tileH))
-            tint.wantsLayer = true
-            tint.layer?.cornerRadius = 10
-            // The band colour itself, laid over the frost: a coloured glass square rather than a tint
-            // mixed into a grey base, which is what made the yellows and greens muddy.
-            tint.layer?.backgroundColor = colour.withAlphaComponent(AppDelegate.tileStrength(tileBand, dark: dark)).cgColor
-            tile.addSubview(tint)
-
-            // The pollutant's own symbol, centred over its number, so a square reads as one unit rather
-            // than a left-aligned column.
-            let code = NSTextField(labelWithString: Pollutant.symbol(e.code))
-            code.font = NSFont.systemFont(ofSize: 10, weight: .semibold)
-            code.textColor = colour
-            code.alignment = .center
-            code.frame = NSRect(x: 4, y: tileH - 4 - 12, width: box.width - 8, height: 12)
-            tile.addSubview(code)
+            let name = NSTextField(labelWithString: Pollutant.symbol(e.code))
+            name.font = NSFont.systemFont(ofSize: 9.5, weight: .semibold)
+            name.textColor = .tertiaryLabelColor
+            name.frame = NSRect(x: x - AppDelegate.textInset, y: y + 18, width: step - 4, height: 12)
+            view.addSubview(name)
 
             let value = NSTextField(labelWithString: "\(e.aqi)")
-            value.font = NSFont.monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
-            value.textColor = .labelColor
-            value.alignment = .center
-            value.frame = NSRect(x: 4, y: 15, width: box.width - 8, height: 18)
-            tile.addSubview(value)
-
-            // The scale under the number, so a square is never mistaken for a concentration.
-            let scaleNote = NSTextField(labelWithString: "AQI")
-            scaleNote.font = NSFont.systemFont(ofSize: 8.5, weight: .semibold)
-            scaleNote.textColor = .secondaryLabelColor
-            scaleNote.alignment = .center
-            scaleNote.frame = NSRect(x: 4, y: 3, width: box.width - 8, height: 11)
-            tile.addSubview(scaleNote)
-
-            view.addSubview(tile)
+            value.font = NSFont.monospacedDigitSystemFont(ofSize: 15, weight: .medium)
+            value.textColor = e.main ? Band(aqi: e.aqi).color(dark: dark) : .labelColor
+            value.frame = NSRect(x: x - AppDelegate.textInset, y: y, width: step - 4, height: 18)
+            view.addSubview(value)
         }
 
         let item = NSMenuItem()
         item.view = view
         item.isEnabled = false
         return item
-    }
-
-    /// How much of a tile's band colour is laid over the panel's frost: a quiet wash for clean air, a
-    /// stronger one for the bad bands, so the squares carry their level as well as their hue without
-    /// stopping the desktop showing through.
-    fileprivate static func tileStrength(_ band: Band, dark: Bool) -> CGFloat {
-        let base: CGFloat
-        switch band {
-        case .good: base = 0.16
-        case .moderate: base = 0.22
-        case .sensitive: base = 0.28
-        case .unhealthy: base = 0.34
-        case .veryUnhealthy: base = 0.38
-        case .hazardous: base = 0.42
-        }
-        return dark ? base : base * 0.85
     }
 
     /// A solid tinted fill for a tile or the band pill: the band colour mixed into a near-black or
@@ -2373,20 +2493,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let button = statusItem?.button else { return }
         let shown: Reading? = (reading?.provider == provider) ? reading : nil
         let b = Format.bar(shown, style: style, now: now)
-        if let band = b.tint {
-            let font = NSFont.menuBarFont(ofSize: 0)
-            let (r, g, bl) = band.rgb
-            let tint = NSColor(srgbRed: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(bl) / 255, alpha: 1)
-            let text = NSMutableAttributedString(string: b.prefix,
-                attributes: [.foregroundColor: tint, .font: font])
-            text.append(NSAttributedString(string: b.body,
-                attributes: [.foregroundColor: NSColor.labelColor, .font: font]))
-            button.attributedTitle = text
-        } else {
-            button.attributedTitle = NSAttributedString(string: "")
-            button.title = b.prefix + b.body
+        var words = b.text
+        // The arrow comes from this Mac's own log, which the words alone cannot know.
+        if style == .numberTrend, let r = shown, let arrow = trend.arrow(AppDelegate.key(for: r)) {
+            words += " " + arrow.glyph
         }
+        let font = NSFont.menuBarFont(ofSize: 0)
+        let colour = b.tint.map { AppDelegate.bandColour($0) } ?? NSColor.labelColor
+        button.attributedTitle = NSAttributedString(string: words,
+                                                    attributes: [.font: font, .foregroundColor: colour])
+        button.image = b.glyph.map { barGlyph($0, band: shown?.band) }
+        button.imagePosition = .imageLeading
+        button.imageScaling = .scaleNone
         sizeBarItem(button)
+    }
+
+    /// One band colour, in the shape both the menu bar text and the drawn glyph need.
+    static func bandColour(_ band: Band) -> NSColor {
+        let (r, g, bl) = band.rgb
+        return NSColor(srgbRed: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(bl) / 255, alpha: 1)
+    }
+
+    /// The menu bar's mark, drawn rather than typed so it carries the band colour: the app's own ring, an open
+    /// gauge, or a dot. The ring is drawn whole, because the number beside it is the reading; the ring is the state.
+    private func barGlyph(_ glyph: BarGlyph, band: Band?) -> NSImage {
+        let side: CGFloat = 14
+        let colour = band.map { AppDelegate.bandColour($0) } ?? NSColor.secondaryLabelColor
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { _ in
+            let centre = NSPoint(x: side / 2, y: side / 2)
+            switch glyph {
+            case .dot:
+                let r: CGFloat = 3.2
+                colour.setFill()
+                NSBezierPath(ovalIn: NSRect(x: centre.x - r, y: centre.y - r, width: r * 2, height: r * 2)).fill()
+            case .ring, .gauge:
+                let start: CGFloat = glyph == .gauge ? 200 : 233
+                let sweep: CGFloat = glyph == .gauge ? 280 : 286
+                let radius: CGFloat = 5.2
+                let track = NSBezierPath()
+                track.appendArc(withCenter: centre, radius: radius, startAngle: start,
+                                endAngle: start - sweep, clockwise: true)
+                track.lineWidth = 2.4
+                NSColor.labelColor.withAlphaComponent(0.22).setStroke()
+                track.stroke()
+                let arc = NSBezierPath()
+                arc.appendArc(withCenter: centre, radius: radius, startAngle: start,
+                              endAngle: start - sweep, clockwise: true)
+                arc.lineWidth = glyph == .gauge ? 2.8 : 2.4
+                arc.lineCapStyle = .round
+                colour.setStroke()
+                arc.stroke()
+            }
+            return true
+        }
+        image.isTemplate = false
+        return image
     }
 
     /// macOS draws its own margin around a status item's text and offers no public setting for it,
@@ -2397,7 +2558,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func sizeBarItem(_ button: NSStatusBarButton) {
         let textWidth = button.attributedTitle.size().width
         guard textWidth > 1 else { statusItem.length = NSStatusItem.variableLength; return }
-        statusItem.length = ceil(textWidth) + AppDelegate.barSideMargin * 2
+        let glyphWidth = button.image == nil ? 0 : (button.image?.size.width ?? 0) + 3
+        statusItem.length = ceil(textWidth + glyphWidth) + AppDelegate.barSideMargin * 2
     }
 
     private static let barSideMargin: CGFloat = 1
@@ -3007,11 +3169,17 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             if st == .enabled || st == .requiresApproval {
                 loginWanted = true
                 loginPath = here
+                UserDefaults.standard.removeObject(forKey: "loginRepairFailed")
             } else if loginWanted && loginPath != here && (st == .notRegistered || st == .notFound) {
                 // He had it on and the app has moved or been renamed since. Ask macOS for it again, once.
-                try? SMAppService.mainApp.register()
+                try? owner.setLoginItem(true)
                 st = SMAppService.mainApp.status
-                if st == .enabled || st == .requiresApproval { loginPath = here }
+                if st == .enabled || st == .requiresApproval {
+                    loginPath = here
+                    UserDefaults.standard.removeObject(forKey: "loginRepairFailed")
+                } else {
+                    UserDefaults.standard.set(true, forKey: "loginRepairFailed")
+                }
             }
             loginCheck.isEnabled = true
             loginCheck.state = (st == .enabled || st == .requiresApproval) ? .on : .off
@@ -3019,9 +3187,17 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             case .requiresApproval:
                 setLoginStatus("macOS needs your OK: System Settings > General > Login Items, then allow Halo AQI.")
             case .notFound:
-                setLoginStatus("macOS can't find the app. Move it to Applications, open it from there, and try again.")
+                setLoginStatus("macOS has a record for an older copy of Halo AQI. Open System Settings > General > "
+                    + "Login Items, remove Halo AQI there, then tick this box again.")
             default:
-                setLoginStatus("Starts in the menu bar each time you log in to this Mac.")
+                if loginWanted, let why = owner.loginBlocker() {
+                    setLoginStatus(why)
+                } else if loginWanted && UserDefaults.standard.bool(forKey: "loginRepairFailed") {
+                    setLoginStatus("macOS dropped the login item when the app was updated. Open System Settings > "
+                        + "General > Login Items, remove Halo AQI there, then tick this box again.")
+                } else {
+                    setLoginStatus("Starts in the menu bar each time you log in to this Mac.")
+                }
             }
         } else {
             loginCheck.isEnabled = false
@@ -3037,21 +3213,36 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
 
     @objc private func loginToggled(_ sender: NSButton) {
         if #available(macOS 13.0, *) {
-            do {
-                if sender.state == .on {
-                    try SMAppService.mainApp.register()
-                    loginWanted = true
-                    loginPath = Bundle.main.bundlePath
-                } else {
-                    try SMAppService.mainApp.unregister()
-                    loginWanted = false
-                }
-            } catch {
+            let want = sender.state == .on
+            // Asked from a temporary copy or a disk image, macOS refuses with "Operation not permitted" and no
+            // reason at all. Say the reason first instead, and leave the box as macOS has it.
+            if want, let why = owner.loginBlocker() {
                 syncLogin()
-                setLoginStatus("Couldn't change it: \(error.localizedDescription)")
+                setLoginStatus(why)
                 resize()
                 return
             }
+            var failure: Error?
+            if want {
+                loginWanted = true
+                loginPath = Bundle.main.bundlePath
+                do { try owner.setLoginItem(true) } catch { failure = error }
+            } else {
+                loginWanted = false
+                do { try owner.setLoginItem(false) } catch { failure = error }
+            }
+            syncLogin()
+            // What macOS now says decides it, not whether a call threw: withdrawing an item that was never there
+            // also throws, and that is not something to put in front of him.
+            let st = SMAppService.mainApp.status
+            let nowOn = (st == .enabled || st == .requiresApproval)
+            if let failure = failure, nowOn != want {
+                setLoginStatus(owner.loginErrorText(failure))
+            } else {
+                UserDefaults.standard.removeObject(forKey: "loginRepairFailed")
+            }
+            resize()
+            return
         }
         syncLogin()
         resize()
