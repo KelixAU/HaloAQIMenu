@@ -2,6 +2,7 @@ import AppKit
 import CoreLocation
 import Security
 import ServiceManagement
+import UserNotifications
 
 // Halo AQI: shows the US AQI from IQAir (AirVisual API) or WAQI (World Air Quality Index Project) in the menu bar.
 // You choose the provider, the location (this Mac or a typed place) and the menu bar style in Settings.
@@ -771,12 +772,17 @@ final class HeaderView: NSView {
         // own beside the band, which split one fact across two places.
         let name = r.placeText.isEmpty ? fallbackPlace : r.placeText
         let km = Format.distanceShort(distanceKm)
-        let nameFont = HeaderView.fitPlace(name, room: HeaderView.viewWidth - 104 - HeaderView.room(for: km))
+        // The distance always survives: the name gives way first, by shrinking and then by losing characters, so a
+        // long station name can never push "· 0.5 km" off the end of the line.
+        let fieldWidth = AppDelegate.rightEdge - (AppDelegate.leftInset + 76)
+        let roomForName = max(60, fieldWidth - HeaderView.room(for: km))
+        let nameFont = HeaderView.fitPlace(name, room: roomForName)
+        let shown = HeaderView.fitName(name, font: nameFont, room: roomForName)
         // The field is one line tall, so the paragraph style has to keep the name on one line: an attributed
         // string brings its own paragraph style, and without this the name would wrap instead of truncating.
         let para = NSMutableParagraphStyle()
         para.lineBreakMode = .byTruncatingTail
-        let line = NSMutableAttributedString(string: name, attributes: [
+        let line = NSMutableAttributedString(string: shown, attributes: [
             .font: nameFont, .foregroundColor: NSColor.labelColor, .paragraphStyle: para])
         if let km = km {
             line.append(NSAttributedString(string: "  · " + km, attributes: [
@@ -834,6 +840,20 @@ final class HeaderView: NSView {
     }
 
     /// How much of the line the distance needs, so the name is fitted to what is left rather than to the whole width.
+    /// The name cut to the room it has, ending in an ellipsis, so whatever follows it on the line is never the thing
+    /// that gets cut. The font has already shrunk as far as it will go by the time this is called.
+    private static func fitName(_ text: String, font: NSFont, room: CGFloat) -> String {
+        let attrs: [NSAttributedString.Key: Any] = [.font: font]
+        guard (text as NSString).size(withAttributes: attrs).width > room else { return text }
+        var cut = text
+        while !cut.isEmpty {
+            cut.removeLast()
+            let candidate = cut.trimmingCharacters(in: .whitespacesAndNewlines) + "\u{2026}"
+            if (candidate as NSString).size(withAttributes: attrs).width <= room { return candidate }
+        }
+        return "\u{2026}"
+    }
+
     private static func room(for distance: String?) -> CGFloat {
         guard let distance = distance else { return 0 }
         return ceil((("  · " + distance) as NSString).size(withAttributes: [
@@ -869,6 +889,54 @@ final class PillView: NSView {
         let size = s.size(withAttributes: attrs)
         s.draw(at: NSPoint(x: 0, y: ((bounds.height - size.height) / 2).rounded()),
                withAttributes: attrs)
+    }
+}
+
+// MARK: - One offer, by notification, when the rain line is switched off.
+
+/// The app draws its own banner for the air rather than asking for notification permission, and that is still true.
+/// This is the one exception: an offer to switch the pair over to the chance of rain has to reach him while the menu
+/// is shut, and there is no other way to do that. Permission is asked for only when the first offer is due, so a Mac
+/// that keeps the rain line on is never asked at all.
+final class RainNotices: NSObject, UNUserNotificationCenterDelegate {
+    private var offeredFor: String?
+
+    func prepare() {
+        let centre = UNUserNotificationCenter.current()
+        centre.delegate = self
+        centre.setNotificationCategories([
+            UNNotificationCategory(identifier: "rain", actions: [
+                UNNotificationAction(identifier: "showRain", title: "Show the chance of rain", options: [.foreground]),
+            ], intentIdentifiers: [], options: []),
+        ])
+    }
+
+    func offer(rainChance: Int, hourKey: String) {
+        guard offeredFor != hourKey else { return }
+        offeredFor = hourKey
+        let centre = UNUserNotificationCenter.current()
+        centre.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            guard granted else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "Rain is likely this hour"
+            content.body = "A \(rainChance)% chance of rain this hour. Show it instead of the humidity?"
+            content.categoryIdentifier = "rain"
+            content.sound = .default
+            centre.add(UNNotificationRequest(identifier: "rain-offer", content: content, trigger: nil))
+        }
+    }
+
+    /// Both the button and a click on the notification itself land here: either way he asked to see the rain line.
+    func userNotificationCenter(_ centre: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                               withCompletionHandler completion: @escaping () -> Void) {
+        DispatchQueue.main.async { (NSApp.delegate as? AppDelegate)?.showRainInSettings() }
+        completion()
+    }
+
+    /// Shown even while the app is in front, which it usually is in the menu bar.
+    func userNotificationCenter(_ centre: UNUserNotificationCenter, willPresent notification: UNNotification,
+                               withCompletionHandler completion: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completion([.banner, .sound])
     }
 }
 
@@ -1109,6 +1177,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastAnswerAt: Date?     // when the provider last answered a request (any answer)
     private var lastAnswerOK = false
     private let defaults = UserDefaults.standard
+    fileprivate let rainNotices = RainNotices()
 
     private var reading: Reading?
     private var lastError: ProviderError?
@@ -1142,6 +1211,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var otherStatus: [Provider: SourceStatus] = [:]   // the source that is not on screen, checked in the background
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        rainNotices.prepare()
         installEditMenu()
         defaults.removeObject(forKey: "usage")   // remove the call counter saved by an old build
         if let url = AppDelegate.logFile, let data = try? Data(contentsOf: url) {
@@ -1373,6 +1443,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var showWeather: Bool {
         get { (defaults.object(forKey: "showWeather") as? Bool) ?? true }
         set { defaults.set(newValue, forKey: "showWeather"); rebuildMenu(); setBarTitle(Date()) }
+    }
+
+    /// Which temperature leads: the feels-like, which is what the card has always shown, or the actual. One
+    /// switch for both surfaces, so the card and the bar can never disagree about which number is the big one.
+    var showFeelsLikeAsMain: Bool {
+        get { (defaults.object(forKey: "showFeelsLikeAsMain") as? Bool) ?? true }
+        set { defaults.set(newValue, forKey: "showFeelsLikeAsMain"); rebuildMenu(); setBarTitle(Date()) }
+    }
+
+    /// Whether the chance of rain takes the pair's second line over from the humidity. On by default: it is the
+    /// number he asked for. Off, the humidity stays and the app offers the rain line once when the hour looks wet.
+    var rainInstead: Bool {
+        get { (defaults.object(forKey: "rainInstead") as? Bool) ?? true }
+        set { defaults.set(newValue, forKey: "rainInstead"); rebuildMenu(); setBarTitle(Date()) }
+    }
+
+    /// Which side of the item the weather sits on. A status item cannot be rearranged by dragging, so this is the
+    /// choice that stands in for it.
+    var barOrder: BarOrder {
+        get { BarOrder(rawValue: defaults.string(forKey: "barOrder") ?? "") ?? .standard }
+        set { defaults.set(newValue.rawValue, forKey: "barOrder"); setBarTitle(Date()) }
+    }
+
+    /// The menu bar's ink. The card is never affected: it always keeps the band's colour.
+    var barInk: BarInk {
+        get { BarInk(rawValue: defaults.string(forKey: "barInk") ?? "") ?? .standard }
+        set { defaults.set(newValue.rawValue, forKey: "barInk"); setBarTitle(Date()) }
     }
 
     var savedPlace: Place? {
@@ -1633,10 +1730,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         weatherAttempt = now
         weatherWithCoordinates { [weak self] lat, lon in
             guard let self = self else { return }
-            // Fahrenheit where the Mac is set to US units. Locale.measurementSystem is macOS 13 and the app runs on
-            // 11, so the older NSLocale key is used instead: same answer, available on every version the app supports.
-            let unitSystem = (Locale.current as NSLocale).object(forKey: NSLocale.Key.measurementSystem) as? String
-            let fahrenheit = unitSystem == NSLocale.MeasurementSystem.us.rawValue
+            // Fahrenheit where the Mac is set to US units. measurementSystem is macOS 13, which is the app's floor.
+            let fahrenheit = Locale.current.measurementSystem == .us
             guard let url = WeatherRequest.url(lat: lat, lon: lon, fahrenheit: fahrenheit) else { return }
             var req = URLRequest(url: url)
             req.timeoutInterval = 20
@@ -1651,6 +1746,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     } else if let data = data, let w = WeatherParser.parse(data, fahrenheit: fahrenheit) {
                         self.weather = w
                         self.weatherError = nil
+                        // With the rain line switched off, a wet hour is worth one offer: the notification is
+                        // the only way to say it while the menu is shut.
+                        if !self.rainInstead, let chance = w.rainChance, chance >= Weather.rainThreshold {
+                            let hour = w.observedAt.map { String(Int($0.timeIntervalSince1970 / 3600)) } ?? "now"
+                            self.rainNotices.offer(rainChance: chance, hourKey: hour)
+                        }
                     } else {
                         self.weatherError = "Open-Meteo's answer didn't make sense."
                     }
@@ -1710,6 +1811,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// A text field draws its text about 2 pt inside its frame, while a drawn shape starts at the frame
     /// edge, so text frames shift left by this much and their words land where a native title's do.
     fileprivate static let textInset: CGFloat = 2
+
+    /// The menu bar's own typeface at the size the app draws it. The AQI words and the weather degrees share it, so
+    /// the two can never drift apart, and the icon beside the degrees is sized from the same number.
+    fileprivate static let barFont = NSFont.menuBarFont(ofSize: 13)
 
     /// A label/value row. With an empty label it is a full-width line (a sentence, a note, a footer line).
     private func row(_ label: String, _ value: String, quiet: Bool = false) -> NSMenuItem {
@@ -2336,37 +2441,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         TrendKey.make(provider: r.provider, place: r.placeText, lat: r.lat, lon: r.lon)
     }
 
-    /// The Source row: the provider's attribution, and the whole row opens the site behind the reading so
-    /// it can be checked there. The text wraps as before, so a long attribution is never cut off.
-    /// The weather block: the condition's glyph and words with Open-Meteo's credit on that line, then the feels-like
-    /// as the figure with the actual temperature over the humidity beside it. One accent stays the rule, so none of
-    /// this takes the band colour.
+    /// The weather block: the condition's words and Open-Meteo's credit on the top line, then the condition's glyph
+    /// beside the figure at the figure's own size, with the other temperature over the humidity next to them. The
+    /// figure is drawn in the same 20 pt semibold monospaced digits as the ring's number, so the two match exactly.
+    /// One accent stays the rule, so none of this takes the band colour.
     private func weatherItem(_ w: Weather) -> NSMenuItem {
-        let height: CGFloat = 60
+        let height: CGFloat = 56
         let view = NSView(frame: NSRect(x: 0, y: 0,
                                        width: AppDelegate.leftInset + AppDelegate.contentWidth + 12,
                                        height: height))
+        let lead = Lead.shown(w, feelsLikeLeads: showFeelsLikeAsMain)
 
-        if let name = w.symbolName,
-           let symbol = NSImage(systemSymbolName: name, accessibilityDescription: w.condition) {
-            let icon = NSImageView(frame: NSRect(x: AppDelegate.leftInset, y: height - 4 - 14, width: 14, height: 14))
-            icon.image = symbol
-            icon.contentTintColor = .secondaryLabelColor
-            view.addSubview(icon)
-        }
         let words = NSTextField(labelWithString: w.condition)
-        words.font = NSFont.systemFont(ofSize: 11)
+        words.font = NSFont.systemFont(ofSize: 12, weight: .medium)
         words.textColor = .secondaryLabelColor
         words.lineBreakMode = .byTruncatingTail
-        words.frame = NSRect(x: AppDelegate.leftInset + 21 - AppDelegate.textInset, y: height - 4 - 15,
-                             width: 200, height: 15)
+        words.frame = NSRect(x: AppDelegate.leftInset - AppDelegate.textInset, y: 36, width: 200, height: 16)
         view.addSubview(words)
 
         // The licence asks for a link next to any place the data is shown, so the credit is here, on this line.
         let creditFont = NSFont.systemFont(ofSize: 9.5)
         let credit = "Open-Meteo  ↗"
         let creditWidth = ceil((credit as NSString).size(withAttributes: [.font: creditFont]).width) + 2
-        let link = NSButton(frame: NSRect(x: AppDelegate.rightEdge - creditWidth, y: height - 4 - 16,
+        let link = NSButton(frame: NSRect(x: AppDelegate.rightEdge - creditWidth, y: 36,
                                           width: creditWidth, height: 16))
         link.isBordered = false
         link.bezelStyle = .inline
@@ -2379,28 +2476,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         link.toolTip = "Weather data by Open-Meteo.com"
         view.addSubview(link)
 
-        let figure = NSTextField(labelWithString: Format.temperature(w.feelsLike, fahrenheit: w.fahrenheit))
-        figure.font = NSFont.monospacedDigitSystemFont(ofSize: 24, weight: .medium)
+        // The glyph sits immediately left of the figure, sized to the height of the digits beside it. A symbol's ink
+        // sits smaller than its point size, so it is asked for larger than the figure and tinted a step heavier:
+        // at the figure's own nominal size the cloud read as a smaller thing next to a 20 pt number.
+        if let name = w.symbolName(at: Date()),
+           let symbol = NSImage(systemSymbolName: name, accessibilityDescription: w.condition)?
+                            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 22, weight: .medium)) {
+            let icon = NSImageView(frame: NSRect(x: AppDelegate.leftInset, y: 11, width: 22, height: 22))
+            icon.image = symbol
+            icon.imageScaling = .scaleProportionallyDown   // never stretched, whatever the frame ends up as
+            icon.contentTintColor = .secondaryLabelColor
+            view.addSubview(icon)
+        }
+
+        let figure = NSTextField(labelWithString: Format.temperature(lead.figure, fahrenheit: w.fahrenheit))
+        figure.font = NSFont.monospacedDigitSystemFont(ofSize: 20, weight: .semibold)
         figure.textColor = .labelColor
-        figure.frame = NSRect(x: AppDelegate.leftInset - AppDelegate.textInset, y: 4, width: 90, height: 30)
+        figure.frame = NSRect(x: AppDelegate.leftInset + 28 - AppDelegate.textInset, y: 10, width: 90, height: 24)
         view.addSubview(figure)
 
-        let feel = NSTextField(labelWithString: "feels like")
+        let feel = NSTextField(labelWithString: lead.caption)
         feel.font = NSFont.systemFont(ofSize: 9.5)
         feel.textColor = .tertiaryLabelColor
-        feel.frame = NSRect(x: AppDelegate.leftInset, y: 2, width: 90, height: 12)
+        feel.frame = NSRect(x: AppDelegate.leftInset + 27, y: 0, width: 90, height: 12)
         view.addSubview(feel)
 
-        let actual = NSTextField(labelWithString: Format.temperature(w.actual, fahrenheit: w.fahrenheit) + " actual")
-        actual.font = NSFont.systemFont(ofSize: 11)
-        actual.textColor = .secondaryLabelColor
-        actual.frame = NSRect(x: AppDelegate.leftInset + 64 - AppDelegate.textInset, y: 26, width: 160, height: 15)
-        view.addSubview(actual)
+        let other = NSTextField(labelWithString: Format.temperature(lead.stacked, fahrenheit: w.fahrenheit)
+                                + " " + lead.stackedWord)
+        other.font = NSFont.systemFont(ofSize: 11)
+        other.textColor = .secondaryLabelColor
+        other.frame = NSRect(x: AppDelegate.leftInset + 88 - AppDelegate.textInset, y: 24, width: 160, height: 15)
+        view.addSubview(other)
 
-        let humid = NSTextField(labelWithString: "\(w.humidity)% humidity")
+        let humid = NSTextField(labelWithString: w.pairLineLong(rainInstead: rainInstead))
         humid.font = NSFont.systemFont(ofSize: 11)
         humid.textColor = .secondaryLabelColor
-        humid.frame = NSRect(x: AppDelegate.leftInset + 64 - AppDelegate.textInset, y: 10, width: 160, height: 15)
+        humid.frame = NSRect(x: AppDelegate.leftInset + 88 - AppDelegate.textInset, y: 8, width: 160, height: 15)
         view.addSubview(humid)
 
         let item = NSMenuItem()
@@ -2410,6 +2521,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.action = nil
         return item
     }
+
 
     @objc private func openWeatherSite() {
         statusItem?.menu?.cancelTracking()
@@ -2630,6 +2742,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         rebuildMenu()
     }
 
+    /// From the rain offer: switch the line on and show him where it lives, so the notification leads somewhere.
+    @objc func showRainInSettings() {
+        rainInstead = true
+        if settings == nil { settings = SettingsWindow(owner: self) }
+        settings?.show(tab: "General")
+    }
+
     @objc func openSettings() {
         if settings == nil { settings = SettingsWindow(owner: self) }
         settings?.show()
@@ -2651,24 +2770,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if style == .numberTrend, let r = shown, let arrow = trend.arrow(AppDelegate.key(for: r)) {
             words += " " + arrow.glyph
         }
-        let font = NSFont.menuBarFont(ofSize: 0)
+        let font = AppDelegate.barFont
         let colour = b.tint.map { AppDelegate.bandColour($0) } ?? NSColor.labelColor
-        let title = NSMutableAttributedString(string: words,
-                                             attributes: [.font: font, .foregroundColor: colour])
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: colour]
+        // The ring, the words and the weather are one run of text now, each hung off the same baseline, so the two
+        // marks and the three numbers all sit on one line. As a button image the ring could only ever be centred in
+        // the button, which is not where the digits sit.
+        // The two groups are built apart and then put in the order he picked. Each piece hangs off the same baseline,
+        // so either order slides them along the line without moving them off it.
+        let weatherPart = NSMutableAttributedString()
         if showWeather, let w = weather, let block = weatherBarImage(w) {
-            // The weather rides in the title as an attachment, so the status item is measured as one run of text
-            // and the AQI keeps its own drawn glyph on the left.
-            title.append(NSAttributedString(string: "  "))
             let attachment = NSTextAttachment()
-            attachment.image = block
-            attachment.bounds = NSRect(x: 0, y: (font.capHeight - block.size.height) / 2 + 1,
-                                       width: block.size.width, height: block.size.height)
-            title.append(NSAttributedString(attachment: attachment))
+            attachment.image = block.image
+            // The 0.7 is measured, not derived: hung exactly on the computed baseline the weather digits came out a
+            // pixel above the AQI words, so the whole image sits that much lower and the two now share a line.
+            attachment.bounds = NSRect(x: 0, y: -(block.baseline + 0.7),
+                                       width: block.image.size.width, height: block.image.size.height)
+            weatherPart.append(NSAttributedString(attachment: attachment))
+        }
+        let aqiPart = NSMutableAttributedString()
+        if let glyph = b.glyph {
+            let mark = barGlyph(glyph, reading: shown)
+            let attachment = NSTextAttachment()
+            attachment.image = mark.image
+            attachment.bounds = NSRect(x: 0, y: mark.baselineOffset,
+                                       width: mark.image.size.width, height: mark.image.size.height)
+            aqiPart.append(NSAttributedString(attachment: attachment))
+            aqiPart.append(NSAttributedString(string: " ", attributes: attrs))
+        }
+        aqiPart.append(NSAttributedString(string: words, attributes: attrs))
+
+        let title = NSMutableAttributedString()
+        let gapBetween = NSAttributedString(string: "  ", attributes: attrs)
+        if weatherPart.length == 0 {
+            title.append(aqiPart)
+        } else if barOrder == .weatherFirst {
+            title.append(weatherPart)
+            title.append(gapBetween)
+            title.append(aqiPart)
+        } else {
+            title.append(aqiPart)
+            title.append(gapBetween)
+            title.append(weatherPart)
         }
         button.attributedTitle = title
-        button.image = b.glyph.map { barGlyph($0, band: shown?.band) }
-        button.imagePosition = .imageLeading
-        button.imageScaling = .scaleNone
+        button.image = nil
         sizeBarItem(button)
     }
 
@@ -2678,77 +2824,148 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return NSColor(srgbRed: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(bl) / 255, alpha: 1)
     }
 
-    /// The weather as the menu bar shows it: the condition's glyph, the feels-like in the bar's own size, and the
-    /// actual temperature over the humidity at half size. Drawn into one image because a status item's title is a
-    /// single line, and this is the only way to stack two.
-    private func weatherBarImage(_ w: Weather) -> NSImage? {
-        let degrees = Format.temperature(w.feelsLike, fahrenheit: w.fahrenheit)
-        let actual = Format.temperature(w.actual, fahrenheit: w.fahrenheit)
-        let humidity = "\(w.humidity)%"
-        let big = NSFont.menuBarFont(ofSize: 0)
-        let small = NSFont.systemFont(ofSize: 8.5)
-        let symbolName = w.symbolName
-        let symbol = symbolName.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+    /// The weather as the menu bar shows it, and the height inside that image where the number's baseline sits. The
+    /// caller hangs the whole image off that baseline, so the degrees and the AQI words share one line instead of each
+    /// being centred in its own box, and the pair is placed against the digits rather than against the image.
+    private func weatherBarImage(_ w: Weather) -> (image: NSImage, baseline: CGFloat)? {
+        let lead = Lead.shown(w, feelsLikeLeads: showFeelsLikeAsMain)
+        let degrees = Format.temperature(lead.figure, fahrenheit: w.fahrenheit)
+        let other = Format.temperature(lead.stacked, fahrenheit: w.fahrenheit)
+        let humidity = w.pairLineShort(rainInstead: rainInstead)
+        let big = AppDelegate.barFont
+        // Proportional digits in the pair, not tabular. Tabular figures put every digit in the same advance, which
+        // leaves a "1" inset on both sides: "18" then starts a pixel right of "64" underneath it. Proportional
+        // figures give a narrow digit a narrow advance, so the two lines start on the same edge.
+        let small = NSFont.systemFont(ofSize: 8, weight: .regular)
+        let symbolName = w.symbolName(at: Date())
+        // Asked for large enough that its ink stands as tall as the ring beside it, and a step heavier so the two
+        // read as one size. The box only bounds it: the symbol keeps its own proportions inside.
+        let symbol = symbolName.flatMap {
+            NSImage(systemSymbolName: $0, accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 20, weight: .medium))
+        }
 
         let degreesWidth = ceil((degrees as NSString).size(withAttributes: [.font: big]).width)
-        let smallWidth = ceil(max((actual as NSString).size(withAttributes: [.font: small]).width,
+        let smallWidth = ceil(max((other as NSString).size(withAttributes: [.font: small]).width,
                                   (humidity as NSString).size(withAttributes: [.font: small]).width))
-        let glyph: CGFloat = symbol == nil ? 0 : 15
-        let gap: CGFloat = 5
-        let width = glyph + degreesWidth + gap + smallWidth
-        let height: CGFloat = 18
+        let glyph: CGFloat = symbol == nil ? 0 : 19
+        // The number starts a little clear of the icon's box rather than hard against it: he wanted two pixels more
+        // air between the two, and this is that, in points.
+        let iconGap: CGFloat = symbol == nil ? 0 : 1.4
+        let gap: CGFloat = 3          // the pair hugs the number: it reads as one figure, not as two columns
+        let width = glyph + iconGap + degreesWidth + gap + smallWidth
+        // 19: the status item's button is about 22 pt tall and clips anything that fills it, which is what cut the
+        // pair top and bottom when it was 22. At 13 pt of text the pair needs less room than it did at 14.
+        let height: CGFloat = 19
         guard width > 4 else { return nil }
+
+        // One baseline for everything in this image, and the two things hung off it: the glyph on the middle of the
+        // digits, the pair straddling that same middle.
+        let bigSize = (degrees as NSString).size(withAttributes: [.font: big])
+        let baseline = (height - bigSize.height) / 2 + abs(big.descender)
+        let digitsCentre = baseline + big.capHeight / 2
+        // His rule: the marks and the numbers all share one middle. The cloud's box sits a third of a point above the
+        // digits' middle, which is the last pixel his screenshots showed, measured once the box stopped being clipped
+        // by the top of this image: at 19 pt tall the image only holds a box this size near the middle, and two of my
+        // earlier corrections pushed the symbol's top out of the picture.
+        let cloudCentre = digitsCentre + 0.38
+        let pairCentre = digitsCentre + 0.35
+        let pairTop = pairCentre + 4.5 - small.capHeight / 2
+        let pairBottom = pairCentre - 4.5 - small.capHeight / 2
+        let pairDrop = abs(small.descender)
 
         let image = NSImage(size: NSSize(width: width, height: height), flipped: false) { _ in
             if let symbol = symbol {
+                // A symbol is not always square, and drawing it into a square box stretches it: the cloud came out
+                // squashed. Fit it inside the box instead, keeping its own proportions, and centre what fits.
+                // Wider than it is tall, because a cloud is: a square box capped its height and it could never grow
+                // to the ring's size however large it was asked for.
+                let boxW: CGFloat = 19
+                let boxH: CGFloat = 17
+                let box = NSRect(x: 0, y: cloudCentre - boxH / 2, width: boxW, height: boxH)
+                let natural = symbol.size
+                let scale = min(box.width / max(natural.width, 1), box.height / max(natural.height, 1))
+                var fitted = NSRect(x: box.midX - natural.width * scale / 2,
+                                    y: box.midY - natural.height * scale / 2,
+                                    width: natural.width * scale,
+                                    height: natural.height * scale)
+                // Every condition's symbol goes through this one box, so they all land the same way: sun, moon, cloud,
+                // fog, drizzle, rain, snow and the storm alike. The clamp is the belt to that braces: whatever a
+                // symbol's natural size, its box is kept inside the picture, because a clipped symbol reads as a
+                // smaller one and that is what made the cloud chase its own tail for three builds.
+                fitted.origin.x = min(max(fitted.origin.x, 0), max(0, width - fitted.width))
+                fitted.origin.y = min(max(fitted.origin.y, 0), max(0, height - fitted.height))
                 // The symbol arrives as a template, so it is drawn first and the label colour is laid over it:
-                // nothing else is drawn in that box, so the fill tints the glyph and leaves the rest clear.
-                let box = NSRect(x: 0, y: (height - 12) / 2, width: 12, height: 12)
-                symbol.draw(in: box)
+                // nothing else is drawn in that rect, so the fill tints the glyph and leaves the rest clear.
+                symbol.draw(in: fitted)
                 NSColor.labelColor.set()
-                box.fill(using: .sourceAtop)
+                fitted.fill(using: .sourceAtop)
             }
-            let bigSize = (degrees as NSString).size(withAttributes: [.font: big])
-            (degrees as NSString).draw(at: NSPoint(x: glyph, y: (height - bigSize.height) / 2),
+            (degrees as NSString).draw(at: NSPoint(x: glyph + iconGap, y: baseline - abs(big.descender)),
                                        withAttributes: [.font: big, .foregroundColor: NSColor.labelColor])
             let smallAttrs: [NSAttributedString.Key: Any] = [
                 .font: small, .foregroundColor: NSColor.labelColor.withAlphaComponent(0.8),
             ]
-            let x = glyph + degreesWidth + gap
-            let line = ceil((humidity as NSString).size(withAttributes: smallAttrs).height)
-            (actual as NSString).draw(at: NSPoint(x: x, y: height / 2 + 1), withAttributes: smallAttrs)
-            (humidity as NSString).draw(at: NSPoint(x: x, y: height / 2 - line + 1), withAttributes: smallAttrs)
+            let x = glyph + iconGap + degreesWidth + gap
+            (other as NSString).draw(at: NSPoint(x: x, y: pairTop - pairDrop), withAttributes: smallAttrs)
+            (humidity as NSString).draw(at: NSPoint(x: x, y: pairBottom - pairDrop), withAttributes: smallAttrs)
             return true
         }
         image.isTemplate = false
-        return image
+        return (image, baseline)
+    }
+
+
+    /// The bar's ink, per the radio pair in Settings. Greyscale draws the glyph in the label colour at 85 per cent,
+    /// which is a dark grey on a light bar and a light one on a dark bar, so the reading is the strong grey and the
+    /// ring it has not filled is the weaker one. The card is never affected: it keeps the band's colour and its glow.
+    private func barGlyphColour(_ band: Band?) -> NSColor {
+        guard let band = band else { return NSColor.secondaryLabelColor }
+        switch barInk {
+        case .colour: return AppDelegate.bandColour(band)
+        case .grey: return NSColor.labelColor.withAlphaComponent(0.85)
+        }
     }
 
     /// The menu bar's mark, drawn rather than typed so it carries the band colour: the app's own ring, an open
     /// gauge, or a dot. The ring is drawn whole, because the number beside it is the reading; the ring is the state.
-    private func barGlyph(_ glyph: BarGlyph, band: Band?) -> NSImage {
-        let side: CGFloat = 14
-        let colour = band.map { AppDelegate.bandColour($0) } ?? NSColor.secondaryLabelColor
+    private func barGlyph(_ glyph: BarGlyph, reading: Reading?) -> (image: NSImage, baselineOffset: CGFloat) {
+        // Sized to the bar's words and to the weather's condition glyph, so the two marks either side of the
+        // words are one size rather than one small and one large.
+        let side: CGFloat = 17
+        let band = reading?.band
+        let colour = barGlyphColour(band)
+        // The ring is a gauge in both inks, the same way the card's is: the reading fills its share of the ring and
+        // the rest of the ring completes it. In colour that is the band's colour over a faint track; in greyscale it
+        // is the darker grey over a lighter one, because a single grey cannot say how much of the ring is filled.
+        let scale = 300.0
+        let value = max(0.0, min(scale, Double(reading?.aqi ?? 0)))
+        let filled = CGFloat(value / scale)
+        // Read out here, not inside the drawing closure: a closure that touches a property needs `self` spelled out.
+        let ink = barInk
         let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { _ in
             let centre = NSPoint(x: side / 2, y: side / 2)
             switch glyph {
             case .dot:
-                let r: CGFloat = 3.2
+                let r: CGFloat = 3.9
                 colour.setFill()
                 NSBezierPath(ovalIn: NSRect(x: centre.x - r, y: centre.y - r, width: r * 2, height: r * 2)).fill()
             case .ring, .gauge:
                 let start: CGFloat = glyph == .gauge ? 200 : 233
                 let sweep: CGFloat = glyph == .gauge ? 280 : 286
-                let radius: CGFloat = 5.2
+                let radius: CGFloat = 6.1
                 let track = NSBezierPath()
                 track.appendArc(withCenter: centre, radius: radius, startAngle: start,
                                 endAngle: start - sweep, clockwise: true)
                 track.lineWidth = 2.4
-                NSColor.labelColor.withAlphaComponent(0.22).setStroke()
+                // Grey needs both halves to be visible: the ring that is left is a lighter grey, not a faint one.
+                NSColor.labelColor.withAlphaComponent(ink == .grey ? 0.30 : 0.22).setStroke()
                 track.stroke()
+                let drawn = sweep * filled
+                guard drawn > 0.5 else { return true }
                 let arc = NSBezierPath()
                 arc.appendArc(withCenter: centre, radius: radius, startAngle: start,
-                              endAngle: start - sweep, clockwise: true)
+                              endAngle: start - drawn, clockwise: true)
                 arc.lineWidth = glyph == .gauge ? 2.8 : 2.4
                 arc.lineCapStyle = .round
                 colour.setStroke()
@@ -2757,7 +2974,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return true
         }
         image.isTemplate = false
-        return image
+        // Hung off the baseline so the mark's middle lands on the middle of the digits beside it, which is where the
+        // eye reads the middle of a number: half the cap height up from the baseline, less half the image. The ring
+        // has a gap at the bottom, so its ink's bounding box sits slightly above its true centre; that is why it needs
+        // no extra lift, and why measuring it from a screenshot needs that correction allowed for.
+        let offset = AppDelegate.barFont.capHeight / 2 - side / 2
+        return (image, offset)
     }
 
     /// macOS draws its own margin around a status item's text and offers no public setting for it,
@@ -2998,8 +3220,12 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     private var placeField: NSTextField!
     private var placeStatus: NSTextField!
     private var stylePopup: NSPopUpButton!
+    private var orderPopup: NSPopUpButton!
+    private var barInkRadios: [BarInk: NSButton] = [:]
     private var manualChosen = false
     private var weatherCheck: NSButton!
+    private var leadCheck: NSButton!
+    private var rainCheck: NSButton!
     private var loginCheck: NSButton!
     private var loginStatus: NSTextField!
     private var trendPopup: NSPopUpButton!
@@ -3082,6 +3308,29 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         stylePopup.target = self
         stylePopup.action = #selector(stylePicked)
         general.add(stylePopup, height: 26)
+
+        // The bar's ink is a two-way choice, not a tick box, so both states are named and it reads as one
+        // decision about the bar rather than as a feature bolted on. It governs the drawn glyph only.
+        for ink in BarInk.allCases {
+            let r = NSButton(radioButtonWithTitle: ink.label, target: self, action: #selector(barInkPicked(_:)))
+            r.identifier = NSUserInterfaceItemIdentifier(ink.rawValue)
+            barInkRadios[ink] = r
+        }
+        let inkRow = NSStackView(views: BarInk.allCases.compactMap { barInkRadios[$0] })
+        inkRow.orientation = .horizontal
+        inkRow.spacing = 18
+        inkRow.alignment = .centerY
+        general.add(inkRow, height: 20, gapAfter: 6)
+
+        // A status item cannot be rearranged by dragging its pieces, so this is the choice that stands in for it.
+        orderPopup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: width, height: 26))
+        for order in BarOrder.allCases { orderPopup.addItem(withTitle: order.label) }
+        orderPopup.target = self
+        orderPopup.action = #selector(orderPicked)
+        general.add(orderPopup, height: 26, gapAfter: 6)
+        general.addNote("Which side the weather sits on. The ring and the AQI number stay together either way.",
+                        tip: "A menu bar item cannot be rearranged by dragging its pieces around, so this is the order to pick from.")
+
         general.addNote("Follows this Mac's Light or Dark appearance. A reading 4 hours old is never coloured.",
                         tip: "The menu, the ring and the chart all follow the system appearance.")
 
@@ -3100,6 +3349,16 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         general.add(weatherCheck, height: 18, width: 390, gapAfter: 6)
         general.addNote("Model data for this area, not a station reading: the feels-like, the actual temperature and the humidity. One request each time the air is checked, no key needed.",
                         tip: "Weather data by Open-Meteo.com, under CC BY 4.0. The card carries the link their licence asks for.")
+        leadCheck = NSButton(checkboxWithTitle: "Show feels-like as the main temperature",
+                             target: self, action: #selector(leadToggled(_:)))
+        general.add(leadCheck, height: 18, width: 390, gapAfter: 6)
+        general.addNote("Unticked, the actual temperature is the figure and the feels-like moves into the small pair beside it. The same choice applies to the menu bar.",
+                        tip: "The card's caption under the figure always names the one on show.")
+        rainCheck = NSButton(checkboxWithTitle: "Show the chance of rain instead of the humidity",
+                             target: self, action: #selector(rainToggled(_:)))
+        general.add(rainCheck, height: 18, width: 390, gapAfter: 6)
+        general.addNote("On, the small line reads the chance of rain whenever it is 20 per cent or more. Off, the humidity stays and the app offers the rain line once when an hour looks wet.",
+                        tip: "The chance comes from Open-Meteo with the rest of the weather: one request, no key. The offer arrives as a notification, so macOS will ask permission for it the first time.")
 
         general.add(header("Startup"), height: 17, width: 300, gapAfter: 6)
         loginCheck = NSButton(checkboxWithTitle: "Open Halo AQI when I log in", target: self, action: #selector(loginToggled(_:)))
@@ -3257,6 +3516,12 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         }
         if let i = DisplayStyle.allCases.firstIndex(of: owner.style) { stylePopup.selectItem(at: i) }
         weatherCheck.state = owner.showWeather ? .on : .off
+        leadCheck.state = owner.showFeelsLikeAsMain ? .on : .off
+        leadCheck.isEnabled = owner.showWeather
+        rainCheck.state = owner.rainInstead ? .on : .off
+        rainCheck.isEnabled = owner.showWeather
+        for ink in BarInk.allCases { barInkRadios[ink]?.state = owner.barInk == ink ? .on : .off }
+        if let i = BarOrder.allCases.firstIndex(of: owner.barOrder) { orderPopup.selectItem(at: i) }
         if let i = TrendRange.allCases.firstIndex(of: owner.trendRange) { trendPopup.selectItem(at: i) }
         alertCheck.state = owner.alertsOn ? .on : .off
         thresholdField.stringValue = "\(owner.alertThreshold)"
@@ -3432,6 +3697,28 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
 
     @objc private func weatherToggled(_ sender: NSButton) {
         owner.showWeather = sender.state == .on
+        sync()
+    }
+
+    @objc private func leadToggled(_ sender: NSButton) {
+        owner.showFeelsLikeAsMain = sender.state == .on
+        sync()
+    }
+
+    @objc private func rainToggled(_ sender: NSButton) {
+        owner.rainInstead = sender.state == .on
+        sync()
+    }
+
+    @objc private func orderPicked() {
+        let i = orderPopup.indexOfSelectedItem
+        if BarOrder.allCases.indices.contains(i) { owner.barOrder = BarOrder.allCases[i] }
+        sync()
+    }
+
+    @objc private func barInkPicked(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue, let ink = BarInk(rawValue: raw) else { return }
+        owner.barInk = ink
         sync()
     }
 

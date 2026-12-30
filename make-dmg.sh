@@ -1,31 +1,53 @@
 #!/bin/sh
-# Builds the public DMG for "Halo AQI": one universal app (Apple silicon and Intel), ad-hoc signed, with an
-# Applications shortcut inside so the download is a drag and drop.
-# Used by .github/workflows/release.yml. For a build of your own Mac only, use ./build.sh.
+# Builds Halo AQI for both kinds of Mac and packs it into a DMG to attach to a GitHub release.
+# macOS only, with the Xcode command line tools installed: it uses swiftc, lipo, codesign and hdiutil.
+#   ./make-dmg.sh
+# Result: build/HaloAQI-<version>.dmg
 set -e
 cd "$(dirname "$0")"
 
-VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)
-BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Info.plist)
-NAME="Halo AQI-${VERSION}-build${BUILD}"
+VERSION="$(plutil -extract CFBundleShortVersionString raw Info.plist)"
+BUILD="$(plutil -extract CFBundleVersion raw Info.plist)"
+if [ -z "$VERSION" ]; then
+  echo "Could not read the version out of Info.plist."
+  exit 1
+fi
+DMG="build/HaloAQI-$VERSION.dmg"
+APP="build/Halo AQI.app"
 
-UNIVERSAL=1 bash build.sh
+echo "Building Halo AQI $VERSION (build $BUILD), Apple silicon and Intel..."
+UNIVERSAL=1 sh build.sh
 
-rm -rf dist "$NAME.dmg"
-mkdir -p dist
-cp -R "build/Halo AQI.app" "dist/Halo AQI.app"
-ln -s /Applications dist/Applications
-cp OPEN-ME-FIRST.txt dist/
-cp LICENSE dist/
-
-# The DMG is meant to run on both kinds of Mac, so check the app really carries both slices before packaging it
-# rather than printing the answer and hoping. A single-architecture build stops here instead of shipping as universal.
-ARCHS=$(lipo -archs "dist/Halo AQI.app/Contents/MacOS/HaloAQIMenu")
-echo "Architectures: $ARCHS"
+if [ ! -d "$APP" ]; then
+  echo "build.sh did not produce \"$APP\"."
+  exit 1
+fi
+ARCHS="$(lipo -archs "$APP/Contents/MacOS/HaloAQIMenu")"
 case "$ARCHS" in
-  *arm64*x86_64*|*x86_64*arm64*) ;;
-  *) echo "Not universal ($ARCHS): refusing to package this as the download."; exit 1 ;;
+  *arm64*) ;;
+  *) echo "The app has no arm64 slice, only: $ARCHS"; exit 1 ;;
 esac
+case "$ARCHS" in
+  *x86_64*) ;;
+  *) echo "The app has no x86_64 slice, only: $ARCHS"; exit 1 ;;
+esac
+echo "Architectures: $ARCHS"
 
-hdiutil create -volname "Halo AQI" -srcfolder dist -ov -format UDZO "$NAME.dmg"
-echo "Built $NAME.dmg"
+# The app has to sit at the top of the volume, not inside a folder: the app's own updater mounts the DMG and takes
+# the first .app it finds at the root.
+STAGE="build/dmg"
+rm -rf "$STAGE"
+mkdir -p "$STAGE"
+cp -R "$APP" "$STAGE/"
+ln -s /Applications "$STAGE/Applications"
+cp OPEN-ME-FIRST.txt "$STAGE/"
+
+rm -f "$DMG"
+echo "Writing $DMG..."
+hdiutil create -volname "Halo AQI $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG"
+hdiutil verify "$DMG"
+rm -rf "$STAGE"
+
+echo
+echo "Made $DMG"
+shasum -a 256 "$DMG"

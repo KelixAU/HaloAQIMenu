@@ -557,9 +557,87 @@ check(WeatherCondition.symbol(code: 1234, isDay: true) == nil, "an unknown code 
 check(WeatherCondition.words(1234) == "Unknown conditions", "an unknown code still says something")
 check(WeatherCondition.words(2) == "Partly cloudy", "code 2 is partly cloudy")
 check(WeatherCondition.words(65) == "Heavy rain", "code 65 is heavy rain")
+
+// Which temperature leads. One switch feeds the card and the bar, so both states are pinned here rather than by eye.
+if let w = weather {
+    let feels = Lead.shown(w, feelsLikeLeads: true)
+    check(feels.figure == 7.2, "feels-like leading: the figure is the apparent temperature")
+    check(feels.caption == "feels like", "feels-like leading: the card's caption names it")
+    check(feels.stacked == 9.9, "feels-like leading: the actual goes to the stack")
+    check(feels.stackedWord == "actual", "feels-like leading: the stack says actual")
+    let actual = Lead.shown(w, feelsLikeLeads: false)
+    check(actual.figure == 9.9, "actual leading: the figure is the actual temperature")
+    check(actual.caption == "actual", "actual leading: the card's caption names it")
+    check(actual.stacked == 7.2, "actual leading: the feels-like goes to the stack")
+    check(actual.stackedWord == "feels like", "actual leading: the stack says feels like")
+    check(feels.figure != actual.figure, "the two states really do show different numbers")
+}
+
+// The bar's ink. Colour is the default, so an install that has never seen the setting keeps today's bar.
+check(BarInk.standard == .colour, "the bar's ink defaults to colour")
+check(BarInk(rawValue: "grey") == .grey, "greyscale round-trips through its stored value")
+check(BarInk(rawValue: "nonsense") == nil, "an unknown stored value is not a choice")
+check(BarInk.allCases.map { $0.label } == ["Colour", "Greyscale"], "the radio pair names both states")
+
+// The bar's order. Weather first is what he settled on, so a fresh install and an install that has never seen the
+// setting both start there.
+check(BarOrder.standard == .weatherFirst, "the bar's order defaults to weather first")
+check(BarOrder(rawValue: "aqiFirst") == .aqiFirst, "the order round-trips through its stored value")
+check(BarOrder(rawValue: "sideways") == nil, "an unknown stored order is not a choice")
+check(BarOrder.allCases.count == 2, "there are two orders to pick from")
 check(Format.temperature(26.4, fahrenheit: false) == "26\u{00B0}", "a temperature is whole degrees and a sign")
 check(Format.temperature(26.6, fahrenheit: false) == "27\u{00B0}", "a temperature rounds")
 check(Format.temperature(.nan, fahrenheit: true) == "–", "a nonsense temperature is a dash")
+
+// Sunrise and sunset: the same call carries them, and each takes the condition's place for a quarter of an hour
+// either side of the event.
+let sunJSON = Data("""
+{"utc_offset_seconds":14400,"timezone":"Asia/Dubai",
+"current":{"time":"2026-12-30T07:15","interval":900,"temperature_2m":24.0,"relative_humidity_2m":60,
+"apparent_temperature":26.0,"weather_code":0,"is_day":1},
+"daily":{"time":["2026-12-30"],"sunrise":["2026-12-30T07:05"],"sunset":["2026-12-30T17:40"]}}
+""".utf8)
+let sun = WeatherParser.parse(sunJSON, fahrenheit: false)
+check(sun?.sunrise != nil, "sunrise parsed from the daily block")
+check(sun?.sunset != nil, "sunset parsed from the daily block")
+if let w = sun, let sr = w.sunrise, let ss = w.sunset {
+    check(w.symbolName(at: sr.addingTimeInterval(-16 * 60)) == "sun.max", "16 minutes before sunrise: still the sun")
+    check(w.symbolName(at: sr.addingTimeInterval(-14 * 60)) == "sunrise", "14 minutes before sunrise: the sunrise symbol")
+    check(w.symbolName(at: sr) == "sunrise", "at sunrise: the sunrise symbol")
+    check(w.symbolName(at: sr.addingTimeInterval(16 * 60)) == "sun.max", "16 minutes after sunrise: back to the sun")
+    check(w.symbolName(at: ss.addingTimeInterval(-14 * 60)) == "sunset", "14 minutes before sunset: the sunset symbol")
+    check(w.symbolName(at: ss) == "sunset", "at sunset: the sunset symbol")
+    check(w.symbolName(at: ss.addingTimeInterval(14 * 60)) == "sunset", "14 minutes after sunset: still the sunset symbol")
+    check(w.symbolName(at: ss.addingTimeInterval(16 * 60)) != "sunset", "16 minutes after sunset: not the sunset symbol")
+}
+check(WeatherRequest.url(lat: 24.45, lon: 54.37, fahrenheit: false)?.absoluteString.contains("daily=sunrise,sunset") == true,
+      "the request asks for sunrise and sunset")
+check(weather?.sunrise == nil, "an answer with no daily block leaves the event times empty")
+
+// The chance of rain takes the pair's second line over from the humidity when there is a real chance of it.
+let rainJSON = Data("""
+{"utc_offset_seconds":14400,"timezone":"Asia/Dubai",
+"current":{"time":"2026-12-30T07:15","interval":900,"temperature_2m":24.0,"relative_humidity_2m":60,
+"apparent_temperature":26.0,"weather_code":61,"is_day":1},
+"hourly":{"time":["2026-12-30T07:00","2026-12-30T08:00"],"precipitation_probability":[35,80]},
+"daily":{"time":["2026-12-30"],"sunrise":["2026-12-30T07:05"],"sunset":["2026-12-30T17:40"]}}
+""".utf8)
+let wet = WeatherParser.parse(rainJSON, fahrenheit: false)
+check(wet?.rainChance == 35, "this hour's chance of rain parsed")
+check(wet?.rainLine == true, "35 per cent is a real chance of rain")
+check(wet?.pairLineShort(rainInstead: true) == "35% rain", "with the switch on, the bar shows the chance of rain")
+check(wet?.pairLineLong(rainInstead: true) == "35% chance of rain", "the card says what the number means")
+check(wet?.pairLineShort(rainInstead: false) == "60%", "with the switch off, the bar keeps the humidity")
+check(wet?.pairLineLong(rainInstead: false) == "60% humidity", "with the switch off, the card keeps the humidity")
+check(weather?.rainChance == nil, "an answer with no hourly series carries no chance of rain")
+check(weather?.pairLineShort(rainInstead: true) == "89%", "with no rain chance the bar shows the humidity")
+check(weather?.pairLineLong(rainInstead: true) == "89% humidity", "with no rain chance the card says humidity")
+var dry = weather
+dry?.rainChance = Weather.rainThreshold - 1
+check(dry?.rainLine == false, "just under the threshold the humidity stays")
+dry?.rainChance = Weather.rainThreshold
+check(dry?.rainLine == true, "at the threshold the rain takes over")
+check(dry?.pairLineShort(rainInstead: false) == "89%", "the switch off keeps the humidity at any chance")
 
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

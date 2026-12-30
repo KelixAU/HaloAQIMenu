@@ -12,7 +12,7 @@ if [ "$UNIVERSAL" = "1" ]; then
   # Mac and on an Intel one, and the DMG comes out the same whichever machine built it.
   mkdir -p build/slices
   for ARCH in arm64 x86_64; do
-    swiftc -O -swift-version 5 -target "$ARCH-apple-macos11.0" \
+    swiftc -O -swift-version 5 -target "$ARCH-apple-macos13.0" \
       Sources/Logic.swift Sources/main.swift \
       -o "build/slices/HaloAQIMenu-$ARCH"
   done
@@ -20,7 +20,7 @@ if [ "$UNIVERSAL" = "1" ]; then
   lipo -archs "$BIN" | sed 's/^/Architectures: /'
 else
   ARCH="$(uname -m)"
-  swiftc -O -swift-version 5 -target "$ARCH-apple-macos11.0" \
+  swiftc -O -swift-version 5 -target "$ARCH-apple-macos13.0" \
     Sources/Logic.swift Sources/main.swift \
     -o "$BIN"
 fi

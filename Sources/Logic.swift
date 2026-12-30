@@ -474,6 +474,32 @@ enum DisplayStyle: String, CaseIterable {
 /// A mark the menu bar draws before its words. Drawn rather than typed, so it carries the band colour at any size.
 enum BarGlyph: Equatable { case ring, gauge, dot }
 
+/// Which side of the menu bar item the weather sits on. A status item cannot be rearranged by dragging its pieces
+/// around, so this is the choice that stands in for it: two named orders, and the same pieces and alignment in both.
+enum BarOrder: String, CaseIterable {
+    case weatherFirst, aqiFirst
+    static let standard = BarOrder.weatherFirst
+    var label: String {
+        switch self {
+        case .weatherFirst: return "Weather, then AQI"
+        case .aqiFirst: return "AQI, then weather"
+        }
+    }
+}
+
+/// The bar's ink. A radio pair in Settings rather than a tick box, so both states are named and neither is the
+/// absence of the other. It governs the drawn glyph only: the card always keeps the band's own colour.
+enum BarInk: String, CaseIterable {
+    case colour, grey
+    static let standard = BarInk.colour
+    var label: String {
+        switch self {
+        case .colour: return "Colour"
+        case .grey: return "Greyscale"
+        }
+    }
+}
+
 /// The menu bar's title in parts: the words, the colour to draw them in, and the glyph that goes before them.
 struct BarTitle: Equatable {
     var text: String
@@ -619,12 +645,62 @@ struct Weather: Equatable {
     let isDay: Bool
     let observedAt: Date?          // the model's own timestamp
     let fahrenheit: Bool           // which unit the numbers are in
+    var sunrise: Date? = nil       // today's, in this Mac's clock, from the same answer
+    var sunset: Date? = nil
+    var rainChance: Int? = nil     // this hour's, as a percentage
 
     /// The condition in words, for the card. WMO codes, as Open-Meteo documents them.
     var condition: String { WeatherCondition.words(code) }
 
     /// The SF Symbol that stands for the condition, day or night. Nil when the code is one we do not know.
     var symbolName: String? { WeatherCondition.symbol(code: code, isDay: isDay) }
+
+    /// The chance of rain worth showing instead of the humidity. Below this a shower is unlikely enough that the
+    /// humidity is the more useful number to have in front of you.
+    static let rainThreshold = 20
+
+    /// The pair's second line, long form for the card and short form for the bar. Rain takes it over only when he has
+    /// left the switch on and there is a real chance of it, because that is the thing worth knowing before going out.
+    var rainLine: Bool { (rainChance ?? 0) >= Weather.rainThreshold }
+
+    func pairLineLong(rainInstead: Bool) -> String {
+        if rainInstead, rainLine, let chance = rainChance { return "\(chance)% chance of rain" }
+        return "\(humidity)% humidity"
+    }
+
+    func pairLineShort(rainInstead: Bool) -> String {
+        if rainInstead, rainLine, let chance = rainChance { return "\(chance)% rain" }
+        return "\(humidity)%"
+    }
+
+    /// How far either side of sunrise or sunset its own symbol stands in for the condition. He asked for the quarter
+    /// of an hour before; the same again after means the moment itself is not a blink that a half-hourly check misses.
+    static let eventWindow: TimeInterval = 15 * 60
+
+    /// The symbol for now: the condition's own, except around sunrise and sunset, when the event's symbol takes over.
+    /// A condition code can say "clear sky" all day long; only the clock knows the sun is going down.
+    func symbolName(at now: Date) -> String? {
+        if let sunrise = sunrise, abs(now.timeIntervalSince(sunrise)) <= Weather.eventWindow { return "sunrise" }
+        if let sunset = sunset, abs(now.timeIntervalSince(sunset)) <= Weather.eventWindow { return "sunset" }
+        return symbolName
+    }
+}
+
+/// Which of the two temperatures leads. The card and the bar both ask this, so one setting decides both and the
+/// two surfaces can never disagree. Pure, so both states are pinned by the tests rather than by the eye.
+enum Lead {
+    struct Shown: Equatable {
+        let figure: Double       // the big number, on the card and in the bar
+        let caption: String      // the quiet word under the card's figure
+        let stacked: Double      // the other temperature, on the stack's top line
+        let stackedWord: String  // what that other temperature is
+    }
+
+    static func shown(_ w: Weather, feelsLikeLeads: Bool) -> Shown {
+        feelsLikeLeads
+            ? Shown(figure: w.feelsLike, caption: "feels like", stacked: w.actual, stackedWord: "actual")
+            : Shown(figure: w.actual, caption: "actual", stacked: w.feelsLike, stackedWord: "feels like")
+    }
 }
 
 enum WeatherCondition {
@@ -697,8 +773,36 @@ enum WeatherParser {
             f.dateFormat = "yyyy-MM-dd'T'HH:mm"
             observed = f.date(from: t)
         }
+        var sunrise: Date?
+        var sunset: Date?
+        if let daily = root["daily"] as? [String: Any] {
+            // The daily times are the location's own wall clock, so they are read in the offset the answer carries
+            // rather than in this Mac's zone: the two are not always the same.
+            let offset = Int(number(root["utc_offset_seconds"]) ?? 0)
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.timeZone = TimeZone(secondsFromGMT: offset) ?? TimeZone.current
+            f.dateFormat = "yyyy-MM-dd'T'HH:mm"
+            if let first = (daily["sunrise"] as? [Any])?.first as? String { sunrise = f.date(from: first) }
+            if let first = (daily["sunset"] as? [Any])?.first as? String { sunset = f.date(from: first) }
+        }
+        // This hour's chance of rain, out of the hourly series the same answer carries.
+        var rainChance: Int?
+        if let hourly = root["hourly"] as? [String: Any],
+           let times = hourly["time"] as? [String],
+           let chances = hourly["precipitation_probability"] as? [Any],
+           let nowText = current["time"] as? String {
+            let hour = String(nowText.prefix(13))          // yyyy-MM-ddTHH, which the hourly times start with
+            if let i = times.firstIndex(where: { $0.hasPrefix(hour) }), i < chances.count,
+               let v = number(chances[i]) {
+                // This hour's value, as he settled on: the hourly series is a forecast for the hour it names, so this
+                // is already the chance for the hour he is in.
+                rainChance = Int(v.rounded())
+            }
+        }
         return Weather(feelsLike: feels, actual: actual, humidity: Int(humidity.rounded()),
-                       code: code, isDay: day, observedAt: observed, fahrenheit: fahrenheit)
+                       code: code, isDay: day, observedAt: observed, fahrenheit: fahrenheit,
+                       sunrise: sunrise, sunset: sunset, rainChance: rainChance)
     }
 
     /// JSON numbers arrive as Int or Double depending on whether they happen to be whole.
@@ -719,6 +823,9 @@ enum WeatherRequest {
         text += String(format: "%.4f", lat)
         text += "&longitude=" + String(format: "%.4f", lon)
         text += "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,is_day"
+        // Sunrise and sunset come free with the same call, and they are what lets the bar show the day turning. The
+        // hourly chance of rain is the same story: one request, one hour picked out of it.
+        text += "&daily=sunrise,sunset&hourly=precipitation_probability&forecast_days=1"
         text += "&timezone=auto"
         if fahrenheit { text += "&temperature_unit=fahrenheit" }
         return URL(string: text)
